@@ -1,91 +1,218 @@
-/// A tour of the client: every call, and each feature of a request. Every section stands alone.
+/// A tour of the client: every call, and each feature of a request. `main` is the table of contents,
+/// and each function below it shows one feature on its own.
 namespace examples.tour
 
 pub fn main() fails { interactions.Error, std.sys.IoError, std.json.Bad } {
     provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
         let client = interactions.Client.from_env()?
-        text(client)?
-        settings(client)?
-        follow_up(client)?
-        own_history(client)?
+
+        // Requests
+        show("text", text(client)?)?
+        show("settings", settings(client)?)?
+        show("media input", media_input(client)?)?
+        show("structured output", structured_output(client)?)?
+
+        // Follow-ups
+        show("stored history", stored_history(client)?)?
+        show("own history", own_history(client)?)?
+
+        // Tools
+        show("functions", functions(client)?)?
+        show("Google Search", google_search(client)?)?
+        show("Google Maps", google_maps(client)?)?
+        show("code execution", code_execution(client)?)?
+        show("URL context", url_context(client)?)?
+
+        // Streaming and background work
+        show("streaming", "")?
         streaming(client)?
-        functions(client)?
-        structured(client)?
-        media_input(client)?
-        google_search(client)?
-        google_maps(client)?
-        code_execution(client)?
-        url_context(client)?
+        show("background", "")?
         background(client)?
-        cancel(client)?
-        errors(client)?
+        show("cancel", cancel(client)?)?
+
+        show("errors", errors(client))?
     }
 }
 
-fn say(feature: str, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("\n== $feature\n$text\n")?
+fn show(feature: str, result: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("\n== $feature\n$result\n")?
 }
 
-/// Asks a question that Google does not store.
+/// Runs a request without storing it. Only follow-ups by id and background work need storing.
 fn ask(client: interactions.Client, request: interactions.Request) -> interactions.Interaction needs { http.Client } fails { interactions.Error } {
     client.create(interactions.Request { store: .Some(false), ..request.clone() })?
 }
 
-fn text(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
+// ---- Requests ----
+
+fn text(client: interactions.Client) -> str needs { http.Client } fails { interactions.Error } {
     let reply = ask(client, interactions.Request.text("Name one moon of Saturn. Just the name."))?
     let tokens = if reply.usage is .Some(usage) { usage.total_tokens } else { 0 }
-    say("text", "${reply.text()} ($tokens tokens)")?
+    "${reply.text()} ($tokens tokens)"
 }
 
-/// A system instruction, generation settings and safety settings.
-fn settings(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
-    let reply = ask(client, interactions.Request {
+/// The model, a system instruction, generation settings and safety settings.
+fn settings(client: interactions.Client) -> str needs { http.Client } fails { interactions.Error } {
+    ask(client, interactions.Request {
+        model: "gemini-4-neon",
         system_instruction: "You are a pirate. Answer in one short sentence.",
         generation_config: .Some(interactions.GenerationConfig {
-            temperature: .Some(0.5),
             seed: .Some(7),
             max_output_tokens: .Some(2000),
             thinking_level: .Some(.Low),
         }),
         safety_settings: [interactions.SafetySetting { category: .Harassment, threshold: .BlockOnlyHigh }],
         ..interactions.Request.text("How is the weather at sea?")
-    })?
-    say("settings", reply.text())?
+    })?.text()
 }
 
-/// Google stores an interaction unless told not to, so the next one can continue it by id. A stored
-/// interaction can also be fetched and deleted.
-fn follow_up(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
+/// A document sent as bytes and an image given by its address, in one message.
+fn media_input(client: interactions.Client) -> str needs { http.Client } fails { interactions.Error } {
+    let notes = std.bytes.of_str("Meeting notes: the launch moved from May to June.")
+    let logo = "https://www.google.com/images/branding/googlelogo/2x/googlelogo_color_272x92dp.png"
+    ask(client, interactions.Request {
+        input: .Content([
+            interactions.Content.document(notes, "text/plain"),
+            .Image(interactions.Image { uri: logo, mime_type: "image/png" }),
+            interactions.Content.text("When is the launch, and which company's logo is this? One sentence."),
+        ]),
+    })?.text()
+}
+
+@derive(std.Json, std.JsonSchema)
+struct Recipe { name: str, minutes: u32, ingredients: Vec<str> }
+
+/// The answer as a Blood struct.
+fn structured_output(client: interactions.Client) -> str needs { http.Client } fails { interactions.Error, std.json.Bad } {
+    let recipe = ask(client, interactions.Request {
+        response_format: [interactions.ResponseFormat.json<Recipe>()],
+        ..interactions.Request.text("A simple pancake recipe.")
+    })?.decode<Recipe>()?
+    "${recipe.name}, ${recipe.minutes} minutes: ${std.text.join(recipe.ingredients, ", ")}"
+}
+
+// ---- Follow-ups ----
+
+/// Google stores the first interaction, so the second continues it by id. A stored interaction can
+/// also be fetched and deleted.
+fn stored_history(client: interactions.Client) -> str needs { http.Client } fails { interactions.Error } {
     let first = client.create(interactions.Request.text("Name one moon of Saturn. Just the name."))?
     let second = client.create(interactions.Request {
         previous_interaction_id: first.id.clone(),
         ..interactions.Request.text("Who discovered it? One sentence.")
     })?
     let fetched = client.get(first.id)?
-    say("follow-up", "${fetched.text()}: ${second.text()}")?
     client.delete(second.id)?
     client.delete(first.id)?
+    "${fetched.text()}: ${second.text()}"
 }
 
-/// The same without storing anything: send every earlier step back, thoughts included.
-fn own_history(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
+/// Nothing is stored, so the second request sends every earlier step back, thoughts included.
+fn own_history(client: interactions.Client) -> str needs { http.Client } fails { interactions.Error } {
     let history: Vec<interactions.Step> = [interactions.Step.user("Name one moon of Jupiter. Just the name.")]
     let first = ask(client, interactions.Request { input: .Steps(history.clone()) })?
     for step in first.steps { history.push(step.clone()) }
     history.push(interactions.Step.user("Who discovered it? One sentence."))
     let second = ask(client, interactions.Request { input: .Steps(history) })?
-    say("own history", "${first.text()}: ${second.text()}")?
+    "${first.text()}: ${second.text()}"
 }
+
+// ---- Tools ----
+
+@derive(std.Json, std.JsonSchema)
+struct WeatherArgs { city: str }
+
+@derive(std.Json)
+struct Weather { celsius: i64, sky: str }
+
+/// The model calls `weather` until it has what it needs.
+fn functions(client: interactions.Client) -> str needs { http.Client } fails { interactions.Error } {
+    let tools: Vec<interactions.Tool> = [interactions.Tool.function<WeatherArgs>("get_weather", "The current weather in a city.")]
+    let history: Vec<interactions.Step> = [interactions.Step.user("Is it warmer in Paris or Rome right now? One sentence.")]
+    loop {
+        let reply = ask(client, interactions.Request { input: .Steps(history.clone()), tools: tools.clone() })?
+        if reply.status != .RequiresAction { break reply.text() }
+        for step in reply.steps { history.push(step.clone()) }
+        for call in reply.function_calls() { history.push(weather(call)?) }
+    }
+}
+
+fn weather(call: interactions.FunctionCall) -> interactions.Step fails { interactions.Error } {
+    if call.name != "get_weather" { return interactions.Step.function_error(call, "no such function") }
+    let args = call.decode<WeatherArgs>() catch { err => return interactions.Step.function_error(call, err.format()) }
+    let result = if args.city.contains("Paris") { Weather { celsius: 18, sky: "cloudy" } } else { Weather { celsius: 27, sky: "clear" } }
+    interactions.Step.function_result(call, result)?
+}
+
+/// Google runs this tool and the ones below, so there are no calls to answer.
+fn ask_with(client: interactions.Client, tool: interactions.Tool, question: str) -> interactions.Interaction needs { http.Client } fails { interactions.Error } {
+    ask(client, interactions.Request { tools: [tool.clone()], ..interactions.Request.text(question) })?
+}
+
+/// The answer, and the pages it cites.
+fn google_search(client: interactions.Client) -> str needs { http.Client } fails { interactions.Error } {
+    let reply = ask_with(client, interactions.Tool.google_search(), "Who won the most recent Nobel Prize in Physics? One sentence.")?
+    let result = reply.text()
+    for step in reply.steps {
+        if step is .ModelOutput(output) {
+            for part in output.content { result.push(sources(part)) }
+        }
+    }
+    result
+}
+
+fn sources(part: interactions.Content) -> str {
+    let list = ""
+    if part is .Text(text) {
+        for note in text.annotations {
+            if note is .UrlCitation(source) { list.push("\nsource: ${source.title}") }
+        }
+    }
+    list
+}
+
+fn google_maps(client: interactions.Client) -> str needs { http.Client } fails { interactions.Error } {
+    let near_eiffel_tower = interactions.GoogleMaps { latitude: .Some(48.8584), longitude: .Some(2.2945) }
+    ask_with(client, .GoogleMaps(near_eiffel_tower), "Name one cafe near me. One sentence.")?.text()
+}
+
+/// The answer, and the code that the model wrote to find it.
+fn code_execution(client: interactions.Client) -> str needs { http.Client } fails { interactions.Error } {
+    let reply = ask_with(client, .CodeExecution, "Run code to find the 30th prime. Answer with the number only.")?
+    let result = reply.text()
+    for step in reply.steps {
+        if step is .CodeExecutionCall(call) { result.push("\nran: ${call.arguments.code}") }
+    }
+    result
+}
+
+fn url_context(client: interactions.Client) -> str needs { http.Client } fails { interactions.Error } {
+    ask_with(client, .UrlContext, "What is https://ai.google.dev/gemini-api/docs/interactions about? One sentence.")?.text()
+}
+
+// ---- Streaming and background work ----
 
 /// Prints the thinking and the answer as they are written.
 fn streaming(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
-    say("streaming", "")?
     let reply = print_stream(client.stream(interactions.Request {
         generation_config: .Some(interactions.GenerationConfig { thinking_level: .Some(.High), thinking_summaries: .Some(.Auto) }),
         store: .Some(false),
         ..interactions.Request.text("What is 17 * 23? Show your steps briefly.")
     })?)?
     std.sys.Stdio.write_out("(${reply.steps.len()} steps)\n")?
+}
+
+/// Starts work that carries on without a connection, waits for it, then streams it from the start.
+fn background(client: interactions.Client) needs { http.Client, std.sys.Stdio, std.tasks.Tasks } fails { interactions.Error, std.sys.IoError } {
+    let started = client.create(interactions.Request {
+        background: .Some(true),
+        ..interactions.Request.text("Name three moons of Jupiter on one line. Just the names.")
+    })?
+    let done = client.wait(started.id, std.time.seconds(1))?
+    std.sys.Stdio.write_out("waited: ${done.text()}\nresumed: ")?
+    // To pick up a stream that broke off, pass its `last_event_id()` as well.
+    let _ = print_stream(client.resume(started.id)?)?
+    client.delete(started.id)?
 }
 
 /// Prints a stream as it arrives, and returns the whole interaction.
@@ -104,131 +231,22 @@ fn print_stream(move events: interactions.Stream) -> interactions.Interaction ne
     all.finish()?
 }
 
-@derive(std.Json, std.JsonSchema)
-struct WeatherArgs { city: str }
-
-@derive(std.Json)
-struct Weather { celsius: i64, sky: str }
-
-fn weather(call: interactions.FunctionCall) -> interactions.Step fails { interactions.Error } {
-    if call.name != "get_weather" { return interactions.Step.function_error(call, "no such function") }
-    let args = call.decode<WeatherArgs>() catch { err => return interactions.Step.function_error(call, err.format()) }
-    let result = if args.city.contains("Paris") { Weather { celsius: 18, sky: "cloudy" } } else { Weather { celsius: 27, sky: "clear" } }
-    interactions.Step.function_result(call, result)?
-}
-
-/// The model calls a Blood function until it has what it needs.
-fn functions(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
-    let tools: Vec<interactions.Tool> = [interactions.Tool.function<WeatherArgs>("get_weather", "The current weather in a city.")]
-    let history: Vec<interactions.Step> = [interactions.Step.user("Is it warmer in Paris or Rome right now? One sentence.")]
-    loop {
-        let reply = ask(client, interactions.Request { input: .Steps(history.clone()), tools: tools.clone() })?
-        if reply.status != .RequiresAction { break say("functions", reply.text())? }
-        for step in reply.steps { history.push(step.clone()) }
-        for call in reply.function_calls() { history.push(weather(call)?) }
-    }
-}
-
-@derive(std.Json, std.JsonSchema)
-struct Recipe { name: str, minutes: u32, ingredients: Vec<str> }
-
-/// The answer as a Blood struct.
-fn structured(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError, std.json.Bad } {
-    let recipe = ask(client, interactions.Request {
-        response_format: [interactions.ResponseFormat.json<Recipe>()],
-        ..interactions.Request.text("A simple pancake recipe.")
-    })?.decode<Recipe>()?
-    say("structured output", "${recipe.name}, ${recipe.minutes} minutes, ${recipe.ingredients.len()} ingredients")?
-}
-
-/// A document sent as bytes and an image given by its address, in one message.
-fn media_input(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
-    let notes = std.bytes.of_str("Meeting notes: the launch moved from May to June.")
-    let logo = "https://www.google.com/images/branding/googlelogo/2x/googlelogo_color_272x92dp.png"
-    let reply = ask(client, interactions.Request {
-        input: .Content([
-            interactions.Content.document(notes, "text/plain"),
-            .Image(interactions.Image { uri: logo, mime_type: "image/png" }),
-            interactions.Content.text("When is the launch, and which company's logo is this? One sentence."),
-        ]),
-    })?
-    say("documents and images", reply.text())?
-}
-
-/// Google runs this tool and those below, so there are no calls to answer.
-fn google_search(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
-    let reply = ask(client, interactions.Request {
-        tools: [interactions.Tool.google_search()],
-        ..interactions.Request.text("Who won the most recent Nobel Prize in Physics? One sentence.")
-    })?
-    say("Google Search", reply.text())?
-    for step in reply.steps {
-        if step is .ModelOutput(output) { for part in output.content { print_sources(part)? } }
-    }
-}
-
-fn print_sources(part: interactions.Content) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if part is .Text(text) {
-        for note in text.annotations {
-            if note is .UrlCitation(source) { std.sys.Stdio.write_out("source: ${source.title}\n")? }
-        }
-    }
-}
-
-fn google_maps(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
-    let reply = ask(client, interactions.Request {
-        tools: [.GoogleMaps(interactions.GoogleMaps { latitude: .Some(48.8584), longitude: .Some(2.2945) })],
-        ..interactions.Request.text("Name one cafe near me. One sentence.")
-    })?
-    say("Google Maps", reply.text())?
-}
-
-fn code_execution(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
-    let reply = ask(client, interactions.Request {
-        tools: [.CodeExecution],
-        ..interactions.Request.text("Run code to find the 30th prime. Answer with the number only.")
-    })?
-    say("code execution", reply.text())?
-    for step in reply.steps {
-        if step is .CodeExecutionCall(call) { std.sys.Stdio.write_out("ran:\n${call.arguments.code}\n")? }
-    }
-}
-
-fn url_context(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
-    let reply = ask(client, interactions.Request {
-        tools: [.UrlContext],
-        ..interactions.Request.text("What is https://www.rust-lang.org about? One sentence.")
-    })?
-    say("URL context", reply.text())?
-}
-
-/// Starts work that carries on without a connection, waits for it, then streams it again.
-fn background(client: interactions.Client) needs { http.Client, std.sys.Stdio, std.tasks.Tasks } fails { interactions.Error, std.sys.IoError } {
-    let started = client.create(interactions.Request {
-        background: .Some(true),
-        ..interactions.Request.text("Name three moons of Jupiter. Just the names.")
-    })?
-    let done = client.wait(started.id, std.time.seconds(1))?
-    say("background", done.text())?
-    // To pick up a stream that broke off, pass its `last_event_id()` as well.
-    std.sys.Stdio.write_out("resumed: ")?
-    let _ = print_stream(client.resume(started.id)?)?
-    client.delete(started.id)?
-}
-
-fn cancel(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
+fn cancel(client: interactions.Client) -> str needs { http.Client } fails { interactions.Error } {
     let started = client.create(interactions.Request {
         background: .Some(true),
         ..interactions.Request.text("Write a 3000 word history of astronomy.")
     })?
     let stopped = client.cancel(started.id)?
-    say("cancel", "${stopped.status}")?
     client.delete(started.id)?
+    "${stopped.status}"
 }
 
-fn errors(client: interactions.Client) needs { http.Client, std.sys.Stdio } fails { std.sys.IoError } {
+// ---- Errors ----
+
+/// Every call fails with the same error type, which says whether trying again might help.
+fn errors(client: interactions.Client) -> str needs { http.Client } {
     match try client.get("no-such-id") {
-        .Ok(_) => say("errors", "found it?")?
-        .Err(err) => say("errors", "$err\nworth retrying: ${err.is_retryable()}")?
+        .Ok(_) => "no error"
+        .Err(err) => "$err\nworth retrying: ${err.is_retryable()}"
     }
 }
