@@ -85,6 +85,8 @@ let reply = all.finish()?
 
 **Functions.** `Tool.function<Args>(name, description)` makes the schema from a struct. When the status is `.RequiresAction`, answer each of `reply.function_calls()` with a `Step.function_result`. [`examples/tools.blood`](examples/tools.blood) has the whole loop.
 
+**Agents.** Set `agent` instead of `model` to run an agent such as [Antigravity](https://ai.google.dev/gemini-api/docs/antigravity-agent), which runs code and edits files in a sandbox that Google hosts. [`examples/antigravity.blood`](examples/antigravity.blood) gives it two tasks, with a token limit on each.
+
 **Errors.** Every call fails with `interactions.Error`. `err.is_retryable()` says whether trying again might help. Nothing is retried for you, since a repeated `create` can run, and bill, twice.
 
 **New API features.** Unknown steps, content, tools, events and statuses decode as `.Other` with the original JSON, and you can send `.Other` too. Unknown fields of known types are dropped.
