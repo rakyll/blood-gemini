@@ -1,0 +1,207 @@
+namespace interactions
+
+/// One part of a message. Media carries either base64 `data` or a `uri`.
+@derive(std.Eq, std.Show)
+pub enum Content {
+    Text(Text),
+    Image(Image),
+    Audio(Audio),
+    Video(Video),
+    Document(Document),
+    /// A content type this version does not know, kept whole.
+    Other(std.json.Value),
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Text {
+    pub text: str = "",
+    /// Citations and other notes about parts of `text`.
+    @std.Json(omit_empty) pub annotations: Vec<Annotation> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Image {
+    @std.Json(omit_empty) pub data: str = "",
+    @std.Json(omit_empty) pub uri: str = "",
+    @std.Json(omit_empty) pub mime_type: str = "",
+    /// `low`, `medium`, `high` or `ultra_high`.
+    @std.Json(omit_empty) pub resolution: str = "",
+    @std.Json(omit_empty) pub annotations: Vec<Annotation> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Audio {
+    @std.Json(omit_empty) pub data: str = "",
+    @std.Json(omit_empty) pub uri: str = "",
+    @std.Json(omit_empty) pub mime_type: str = "",
+    @std.Json(omit_empty) pub channels: Option<u32> = .None,
+    @std.Json(omit_empty) pub sample_rate: Option<u32> = .None,
+    @std.Json(omit_empty) pub processing: Option<std.json.Value> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Video {
+    @std.Json(omit_empty) pub data: str = "",
+    @std.Json(omit_empty) pub uri: str = "",
+    @std.Json(omit_empty) pub mime_type: str = "",
+    /// `low`, `medium`, `high` or `ultra_high`.
+    @std.Json(omit_empty) pub resolution: str = "",
+    @std.Json(omit_empty) pub name: str = "",
+    /// `"static"`, `"agentic"`, `"auto"`, or an object with offsets and a frame rate.
+    @std.Json(omit_empty) pub processing: Option<std.json.Value> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Document {
+    @std.Json(omit_empty) pub data: str = "",
+    @std.Json(omit_empty) pub uri: str = "",
+    @std.Json(omit_empty) pub mime_type: str = "",
+    /// `low`, `medium`, `high` or `ultra_high`.
+    @std.Json(omit_empty) pub resolution: str = "",
+    @std.Json(omit_empty) pub processing: Option<std.json.Value> = .None,
+}
+
+pub fn Content.text(text: str) -> Content { .Text(Text { text: text.clone() }) }
+
+pub fn Content.image(bytes: [u8], mime_type: str) -> Content {
+    .Image(Image { data: to_base64(bytes), mime_type: mime_type.clone() })
+}
+
+pub fn Content.audio(bytes: [u8], mime_type: str) -> Content {
+    .Audio(Audio { data: to_base64(bytes), mime_type: mime_type.clone() })
+}
+
+pub fn Content.video(bytes: [u8], mime_type: str) -> Content {
+    .Video(Video { data: to_base64(bytes), mime_type: mime_type.clone() })
+}
+
+pub fn Content.document(bytes: [u8], mime_type: str) -> Content {
+    .Document(Document { data: to_base64(bytes), mime_type: mime_type.clone() })
+}
+
+/// The decoded bytes of inline media; empty for text and for media given by `uri`.
+pub fn Content.to_bytes(c: Content) -> Vec<u8> fails { std.Malformed } {
+    match c {
+        .Image(m) => from_base64(m.data)?
+        .Audio(m) => from_base64(m.data)?
+        .Video(m) => from_base64(m.data)?
+        .Document(m) => from_base64(m.data)?
+        _ => []
+    }
+}
+
+priv fn to_base64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
+
+priv fn from_base64(data: str) -> Vec<u8> fails { std.Malformed } {
+    std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard)?
+}
+
+impl std.Json for Content {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(c) => put_tagged("text", c, mut out, mut at)
+            .Image(c) => put_tagged("image", c, mut out, mut at)
+            .Audio(c) => put_tagged("audio", c, mut out, mut at)
+            .Video(c) => put_tagged("video", c, mut out, mut at)
+            .Document(c) => put_tagged("document", c, mut out, mut at)
+            .Other(v) => v.to_json(mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { Content.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        match read_tag(bytes, at)? {
+            "text" => .Text(Text.from_json_at(bytes, mut at, depth)?)
+            "image" => .Image(Image.from_json_at(bytes, mut at, depth)?)
+            "audio" => .Audio(Audio.from_json_at(bytes, mut at, depth)?)
+            "video" => .Video(Video.from_json_at(bytes, mut at, depth)?)
+            "document" => .Document(Document.from_json_at(bytes, mut at, depth)?)
+            _ => .Other(std.json.Value.from_json_at(bytes, mut at, depth)?)
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail missing("Content") }
+}
+
+/// A note about the bytes `start_index..end_index` of the text it belongs to.
+@derive(std.Eq, std.Show)
+pub enum Annotation {
+    UrlCitation(UrlCitation),
+    FileCitation(FileCitation),
+    PlaceCitation(PlaceCitation),
+    /// Timing and speaker of one transcribed word.
+    Word(WordInfo),
+    /// An annotation type this version does not know, kept whole.
+    Other(std.json.Value),
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct UrlCitation {
+    pub url: str = "",
+    @std.Json(omit_empty) pub title: str = "",
+    @std.Json(omit_empty) pub image_url: str = "",
+    @std.Json(omit_empty) pub start_index: Option<u64> = .None,
+    @std.Json(omit_empty) pub end_index: Option<u64> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct FileCitation {
+    @std.Json(omit_empty) pub document_uri: str = "",
+    @std.Json(omit_empty) pub file_name: str = "",
+    @std.Json(omit_empty) pub source: str = "",
+    @std.Json(omit_empty) pub media_id: str = "",
+    @std.Json(omit_empty) pub page_number: Option<u64> = .None,
+    @std.Json(omit_empty) pub custom_metadata: Option<std.json.Value> = .None,
+    @std.Json(omit_empty) pub start_index: Option<u64> = .None,
+    @std.Json(omit_empty) pub end_index: Option<u64> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PlaceCitation {
+    @std.Json(omit_empty) pub place_id: str = "",
+    @std.Json(omit_empty) pub name: str = "",
+    @std.Json(omit_empty) pub url: str = "",
+    @std.Json(omit_empty) pub review_snippets: Vec<ReviewSnippet> = [],
+    @std.Json(omit_empty) pub start_index: Option<u64> = .None,
+    @std.Json(omit_empty) pub end_index: Option<u64> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ReviewSnippet {
+    @std.Json(omit_empty) pub title: str = "",
+    @std.Json(omit_empty) pub url: str = "",
+    @std.Json(omit_empty) pub review_id: str = "",
+}
+
+/// Offsets are durations as the API writes them, such as `"1.200s"`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct WordInfo {
+    @std.Json(omit_empty) pub text: str = "",
+    @std.Json(omit_empty) pub start_offset: str = "",
+    @std.Json(omit_empty) pub end_offset: str = "",
+    @std.Json(omit_empty) pub speaker: str = "",
+    @std.Json(omit_empty) pub language_code: str = "",
+    @std.Json(omit_empty) pub start_index: Option<u64> = .None,
+    @std.Json(omit_empty) pub end_index: Option<u64> = .None,
+}
+
+impl std.Json for Annotation {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .UrlCitation(a) => put_tagged("url_citation", a, mut out, mut at)
+            .FileCitation(a) => put_tagged("file_citation", a, mut out, mut at)
+            .PlaceCitation(a) => put_tagged("place_citation", a, mut out, mut at)
+            .Word(a) => put_tagged("word_info", a, mut out, mut at)
+            .Other(v) => v.to_json(mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { Annotation.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        match read_tag(bytes, at)? {
+            "url_citation" => .UrlCitation(UrlCitation.from_json_at(bytes, mut at, depth)?)
+            "file_citation" => .FileCitation(FileCitation.from_json_at(bytes, mut at, depth)?)
+            "place_citation" => .PlaceCitation(PlaceCitation.from_json_at(bytes, mut at, depth)?)
+            "word_info" => .Word(WordInfo.from_json_at(bytes, mut at, depth)?)
+            _ => .Other(std.json.Value.from_json_at(bytes, mut at, depth)?)
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail missing("Annotation") }
+}

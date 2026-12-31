@@ -1,0 +1,170 @@
+namespace interactions
+
+/// Rebuilds the whole [[Interaction]] from a stream's events, as [[Client.create]] would have
+/// returned it:
+///
+///     let all = interactions.Collector.new()
+///     while events.next()? is .Some(event) {
+///         all.push(event)
+///     }
+///     let interaction = all.finish()?
+pub struct Collector {
+    priv interaction: Interaction = Interaction {},
+    priv open: Vec<OpenStep> = [],
+}
+
+/// A step still being streamed.
+priv struct OpenStep {
+    index: u64,
+    step: Step,
+    /// Fragments of a function call's arguments, which are JSON only once joined.
+    arguments: str = "",
+    /// Output text not yet moved into `step`, so that a long answer is not copied for every delta.
+    text: str = "",
+}
+
+pub fn Collector.new() -> Collector { Collector {} }
+
+/// Adds the next event.
+pub fn Collector.push(mut c: Collector, event: Event) {
+    match event {
+        .Created { interaction } => c.interaction = interaction.clone()
+        .StatusUpdate { interaction_id, status } => {
+            if interaction_id.len() > 0 { c.interaction.id = interaction_id.clone() }
+            c.interaction.status = status.clone()
+        }
+        .StepStart { index, step } => c.open.push(OpenStep { index, step: step.clone() })
+        .StepDelta { index, delta } => {
+            for i in 0..c.open.len() {
+                // Indexes can repeat across a continued interaction, so the newest one wins.
+                let at = c.open.len() - 1 - i
+                if c.open[at].index == index {
+                    apply_delta(mut c.open[at], delta)
+                    break
+                }
+            }
+        }
+        .Completed { interaction } => c.interaction = interaction.clone()
+        .StepStop { .. } | .Other { .. } => {}
+    }
+}
+
+/// The interaction as far as the events went. Fails [[Error.InvalidResponse]] if a function call's
+/// arguments are not whole JSON, as when the stream was cut off. Media that arrives in chunks,
+/// such as speech, stays one part for each chunk.
+pub fn Collector.finish(move c: Collector) -> Interaction fails { Error } {
+    let interaction = c.interaction.clone()
+    if interaction.steps.len() > 0 { return interaction }
+    for entry in mut c.open {
+        flush_text(mut entry)
+        let step = entry.step.clone()
+        if entry.arguments.len() > 0 {
+            let arguments = try { std.json.decode<std.json.Value>(entry.arguments)? } catch {
+                err => fail Error.InvalidResponse { message: "function arguments: ${err.format()}" },
+            }
+            if step is .FunctionCall(call) { step = .FunctionCall(FunctionCall { arguments, ..call.clone() }) }
+        }
+        interaction.steps.push(step)
+    }
+    interaction
+}
+
+priv fn apply_delta(mut entry: OpenStep, delta: Delta) {
+    match delta {
+        .Arguments(fragment) => entry.arguments.push(fragment)
+        .Text(more) => entry.text.push(more)
+        .Annotations(_) | .Media(_) => {
+            flush_text(mut entry)
+            add_output(mut entry, delta)
+        }
+        .ThoughtSummary(part) => {
+            if entry.step is .Thought(thought) {
+                let summary = thought.summary.clone()
+                match part {
+                    .Text(t) => add_content(mut summary, .Text(t.text.clone()))
+                    _ => summary.push(part.clone())
+                }
+                entry.step = .Thought(Thought { summary, ..thought.clone() })
+            }
+        }
+        .ThoughtSignature(signature) => {
+            if entry.step is .Thought(thought) {
+                entry.step = .Thought(Thought { signature: signature.clone(), ..thought.clone() })
+            }
+        }
+        .Tool(update) => entry.step = merge_step(entry.step, update)
+        .Other(_) => {}
+    }
+}
+
+priv fn flush_text(mut entry: OpenStep) {
+    if entry.text.is_empty() { return }
+    add_output(mut entry, .Text(std.mem.take(mut entry.text)))
+}
+
+priv fn add_output(mut entry: OpenStep, delta: Delta) {
+    if entry.step is .ModelOutput(output) {
+        let content = output.content.clone()
+        add_content(mut content, delta)
+        entry.step = .ModelOutput(ModelOutput { content })
+    }
+}
+
+/// Appends to the last part when it is of the same kind, and starts a new part otherwise.
+priv fn add_content(mut content: Vec<Content>, delta: Delta) {
+    let last = content.pop() catch { NotFound {} => Content.Text(Text {}) }
+    match delta {
+        .Text(more) => {
+            if last is .Text(t) {
+                content.push(.Text(Text { text: "${t.text}$more", annotations: t.annotations.clone() }))
+            } else {
+                content.push(last)
+                content.push(Content.text(more))
+            }
+        }
+        .Annotations(more) => {
+            if last is .Text(t) {
+                let annotations = t.annotations.clone()
+                for a in more { annotations.push(a.clone()) }
+                content.push(.Text(Text { text: t.text.clone(), annotations }))
+            } else {
+                content.push(last)
+            }
+        }
+        .Media(part) => {
+            if !(last is .Text(t) && t.text.is_empty()) { content.push(last) }
+            content.push(part.clone())
+        }
+        _ => content.push(last)
+    }
+}
+
+/// `step` with the fields that `update` sets. Both are objects of the same `type`; working on
+/// their JSON covers every tool alike.
+priv fn merge_step(step: Step, update: Step) -> Step {
+    let fields = std.OrderedMap.new<str, std.json.Value>()
+    for source in [to_value(step), to_value(update)] {
+        let .Object { keys, values } = source else { return update.clone() }
+        for i in 0..keys.len() {
+            if !fields.contains(keys[i]) || !is_blank(values[i]) { fields.insert(keys[i].clone(), values[i].clone()) }
+        }
+    }
+    let merged = std.json.object()
+    fields.for_each { key, value => merged.push(key, value.clone()) }
+    std.json.decode<Step>(std.json.encode(merged.finish())) ?? update.clone()
+}
+
+priv fn to_value<T: std.Json>(x: T) -> std.json.Value {
+    std.json.decode<std.json.Value>(std.json.encode(x)) ?? std.json.Value.Null
+}
+
+/// Whether a value is a field's default, which an update sends when it says nothing about it.
+priv fn is_blank(value: std.json.Value) -> bool {
+    match value {
+        .Null => true
+        .Str { value: text } => text.is_empty()
+        .List { items } => items.len() == 0
+        .Object { keys, .. } => keys.len() == 0
+        _ => false
+    }
+}

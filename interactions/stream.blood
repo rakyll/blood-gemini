@@ -1,0 +1,97 @@
+namespace interactions
+
+/// The most bytes one event may take. `http.SseParser` stops at 1 MiB a line, which a large generated
+/// image exceeds, so this package splits the stream into events itself.
+pub const MAX_EVENT_BYTES: u64 = 134_217_728
+
+/// An open stream. Read it with [[Stream.next]] and end it with [[Stream.close]]:
+///
+///     let events = client.stream(request)?
+///     defer interactions.Stream.close(move events)
+pub linear struct Stream {
+    priv body: http.BodyHandle,
+    priv lines: LineBuffer,
+    priv ended: bool,
+    priv last_event_id: str,
+}
+
+/// The next event, or `None` after the last one. Fails [[Error.Interrupted]] if the connection
+/// ends first.
+pub fn Stream.next(mut s: Stream) -> Option<Event> needs { http.Client } fails { Error } {
+    let data = ""
+    let has_data = false
+    while !s.ended {
+        let .Some(line) = s.lines.take_line()? else {
+            let chunk = http.Client.read_body(mut s.body, http.CLIENT_READ_CHUNK_BYTES) catch {
+                err => fail Error.Http(err),
+            }
+            s.lines.push(chunk.data)
+            if chunk.done && chunk.data.len() == 0 {
+                s.ended = true
+                fail Error.Interrupted
+            }
+            continue
+        }
+        if line.is_empty() {
+            if !has_data { continue }
+            if data == "[DONE]" {
+                s.ended = true
+                break
+            }
+            let (event, id) = parse_event(data)?
+            if id.len() > 0 { s.last_event_id = id }
+            return .Some(event)
+        }
+        // `event:` repeats the type in the data, and lines starting with `:` are comments.
+        if line.starts_with("data:") {
+            if has_data { data.push("\n") }
+            let from: u64 = if line.starts_with("data: ") { 6 } else { 5 }
+            data.push(line[from..line.len()])
+            has_data = true
+        }
+    }
+    .None
+}
+
+/// The id of the last event read, for [[Client.resume]]; empty if the API sent none.
+pub fn Stream.last_event_id(s: Stream) -> str { s.last_event_id.clone() }
+
+/// Closes the connection. An interaction that runs in the background carries on.
+pub fn Stream.close(move s: Stream) needs { http.Client } {
+    let Stream { body, lines: _, ended: _, last_event_id: _ } = move s
+    http.Client.close_body_quiet(move body)
+}
+
+/// Bytes received but not yet split into lines.
+priv struct LineBuffer {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Where the next line starts.
+    start: u64 = 0,
+    /// Everything between `start` and here is known to hold no newline.
+    scanned: u64 = 0,
+}
+
+priv fn LineBuffer.push(mut b: LineBuffer, chunk: [u8]) {
+    b.bytes.consume(b.start)
+    b.scanned -= b.start
+    b.start = 0
+    b.bytes.push_bytes(chunk)
+}
+
+/// The next whole line without its `\n` or `\r\n`, or `None` until more bytes arrive.
+priv fn LineBuffer.take_line(mut b: LineBuffer) -> Option<str> fails { Error } {
+    let end = std.bytes.find_byte(b.bytes.view_of(), b.scanned, b.bytes.len(), '\n')
+    b.scanned = end
+    if end == b.bytes.len() {
+        if end - b.start > MAX_EVENT_BYTES { fail Error.InvalidResponse { message: "stream event is too large" } }
+        return .None
+    }
+    let start = b.start
+    b.start = end + 1
+    b.scanned = end + 1
+    let stop = if end > start && b.bytes.view_of()[end - 1] == '\r' { end - 1 } else { end }
+    let line = std.text.from_utf8_slice(b.bytes.view_of()[start..stop]) catch {
+        std.Malformed { .. } => fail Error.InvalidResponse { message: "stream is not UTF-8" },
+    }
+    .Some(line)
+}

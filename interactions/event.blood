@@ -1,0 +1,112 @@
+namespace interactions
+
+/// One event of a stream. Steps are numbered by `index`; a `StepDelta` belongs to the last
+/// `StepStart` with the same one.
+@derive(std.Eq, std.Show)
+pub enum Event {
+    Created { interaction: Interaction },
+    StatusUpdate { interaction_id: str, status: Status },
+    /// A step began. It holds only what is known so far, such as a function's name.
+    StepStart { index: u64, step: Step },
+    StepDelta { index: u64, delta: Delta },
+    StepStop { index: u64 },
+    /// The last event. `interaction` has the usage but not the steps; see [[Collector]].
+    Completed { interaction: Interaction },
+    /// An event type this version does not know, with its JSON text.
+    Other { event_type: str, data: str },
+}
+
+/// What a `StepDelta` adds to its step.
+@derive(std.Eq, std.Show)
+pub enum Delta {
+    /// More of the output text.
+    Text(str),
+    /// Citations for the step's text.
+    Annotations(Vec<Annotation>),
+    /// More of a function call's arguments: a fragment of JSON text.
+    Arguments(str),
+    /// More of a thought's summary.
+    ThoughtSummary(Content),
+    ThoughtSignature(str),
+    /// An image, audio, a video or a document, whole or in part.
+    Media(Content),
+    /// Fields of a tool call or result that ran on Google's side.
+    Tool(Step),
+    /// A delta type this version does not know, kept whole.
+    Other(std.json.Value),
+}
+
+/// The fields of every event type; `event_type` says which ones matter.
+@derive(std.Json)
+priv struct WireEvent {
+    event_type: str = "",
+    event_id: str = "",
+    index: u64 = 0,
+    interaction_id: str = "",
+    status: Status = Status.InProgress,
+    interaction: Option<Interaction> = .None,
+    step: Option<Step> = .None,
+    delta: Option<std.json.Value> = .None,
+    error: Option<ErrorDetail> = .None,
+}
+
+@derive(std.Json)
+priv struct WireDelta {
+    text: str = "",
+    arguments: Option<std.json.Value> = .None,
+    signature: str = "",
+    content: Option<Content> = .None,
+    annotations: Vec<Annotation> = [],
+}
+
+/// The event in `data`, and its id for resuming (or `""`). An `error` event fails
+/// [[Error.Stream]].
+priv fn parse_event(data: str) -> (Event, str) fails { Error } {
+    let wire = try { std.json.decode<WireEvent>(data)? } catch {
+        err => fail Error.InvalidResponse { message: "stream event: ${err.format()}" },
+    }
+    let event: Event = match wire.event_type {
+        "interaction.created" => .Created { interaction: wire.interaction.clone() ?? Interaction {} }
+        "interaction.completed" => .Completed { interaction: wire.interaction.clone() ?? Interaction {} }
+        "interaction.status_update" => .StatusUpdate { interaction_id: wire.interaction_id.clone(), status: wire.status.clone() }
+        "step.start" => .StepStart { index: wire.index, step: wire.step.clone() ?? Step.Other(.Null) }
+        "step.delta" => .StepDelta { index: wire.index, delta: parse_delta(wire.delta.clone() ?? std.json.Value.Null)? }
+        "step.stop" => .StepStop { index: wire.index }
+        "error" => {
+            let detail = wire.error.clone() ?? ErrorDetail {}
+            fail Error.Stream { code: detail.code.clone(), message: detail.message.clone() }
+        }
+        _ => .Other { event_type: wire.event_type.clone(), data: data.clone() }
+    }
+    (event, wire.event_id.clone())
+}
+
+priv fn parse_delta(value: std.json.Value) -> Delta fails { Error } {
+    let text = std.json.encode(value)
+    try { decode_delta(value, text)? } catch {
+        err => fail Error.InvalidResponse { message: "step delta: ${err.format()}" },
+    }
+}
+
+priv fn decode_delta(value: std.json.Value, text: str) -> Delta fails { std.json.Bad } {
+    let tag = std.json.Cursor.new(std.bytes.of_str(text)).opt_str("type")? ?? ""
+    match tag {
+        "text" => .Text(std.json.decode<WireDelta>(text)?.text)
+        "arguments_delta" => match std.json.decode<WireDelta>(text)?.arguments {
+            .Some(.Str { value: fragment }) => .Arguments(fragment.clone())
+            .Some(whole) => .Arguments(std.json.encode(whole))
+            .None => .Arguments("")
+        }
+        "text_annotation_delta" | "image_annotation_delta" => .Annotations(std.json.decode<WireDelta>(text)?.annotations)
+        "thought_signature" => .ThoughtSignature(std.json.decode<WireDelta>(text)?.signature)
+        "thought_summary" => match std.json.decode<WireDelta>(text)?.content {
+            .Some(part) => .ThoughtSummary(part.clone())
+            .None => .Other(value.clone())
+        }
+        "image" | "audio" | "video" | "document" => .Media(std.json.decode<Content>(text)?)
+        _ => match std.json.decode<Step>(text)? {
+            .Other(_) => .Other(value.clone())
+            step => .Tool(step.clone())
+        }
+    }
+}

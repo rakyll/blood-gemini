@@ -1,0 +1,140 @@
+namespace interactions
+
+/// One request and everything the model did to answer it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Interaction {
+    /// Empty when the request set `store` to false.
+    pub id: str = "",
+    pub status: Status = Status.InProgress,
+    pub created: str = "",
+    pub updated: str = "",
+    pub model: str = "",
+    pub agent: str = "",
+    pub steps: Vec<Step> = [],
+    pub usage: Option<Usage> = .None,
+    pub errors: Vec<ErrorDetail> = [],
+    pub previous_interaction_id: str = "",
+    pub environment_id: str = "",
+    pub service_tier: str = "",
+    pub continuation_token: str = "",
+}
+
+@derive(std.Eq, std.Show)
+pub enum Status {
+    InProgress,
+    /// Waiting for function results. See [[Interaction.function_calls]].
+    RequiresAction,
+    Completed,
+    Failed,
+    Cancelled,
+    /// Stopped early, such as at `max_output_tokens`.
+    Incomplete,
+    BudgetExceeded,
+    /// Send another request with the interaction's `continuation_token`.
+    RequiresContinuation,
+    /// A status this version does not know.
+    Other(str),
+}
+
+priv fn Status.wire(s: Status) -> str {
+    match s {
+        .InProgress => "in_progress"
+        .RequiresAction => "requires_action"
+        .Completed => "completed"
+        .Failed => "failed"
+        .Cancelled => "cancelled"
+        .Incomplete => "incomplete"
+        .BudgetExceeded => "budget_exceeded"
+        .RequiresContinuation => "requires_continuation"
+        .Other(name) => name.clone()
+    }
+}
+
+impl std.Json for Status {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { x.wire().to_json(mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { Status.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let name = std.json.get_str(bytes, mut at)?
+        match name {
+            "in_progress" => .InProgress
+            "requires_action" => .RequiresAction
+            "completed" => .Completed
+            "failed" => .Failed
+            "cancelled" => .Cancelled
+            "incomplete" => .Incomplete
+            "budget_exceeded" => .BudgetExceeded
+            "requires_continuation" => .RequiresContinuation
+            _ => .Other(name.clone())
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail missing("Status") }
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Usage {
+    pub total_tokens: u64 = 0,
+    pub total_input_tokens: u64 = 0,
+    pub total_output_tokens: u64 = 0,
+    pub total_thought_tokens: u64 = 0,
+    pub total_cached_tokens: u64 = 0,
+    pub total_tool_use_tokens: u64 = 0,
+    pub initial_input_tokens: u64 = 0,
+    pub input_tokens_by_modality: Vec<ModalityTokens> = [],
+    pub output_tokens_by_modality: Vec<ModalityTokens> = [],
+    pub cached_tokens_by_modality: Vec<ModalityTokens> = [],
+    pub tool_use_tokens_by_modality: Vec<ModalityTokens> = [],
+    pub grounding_tool_count: Vec<GroundingToolCount> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ModalityTokens {
+    pub modality: str = "",
+    pub tokens: u64 = 0,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct GroundingToolCount {
+    /// `google_search` or `google_maps`.
+    @std.Json(rename: "type") pub tool: str = "",
+    pub count: u64 = 0,
+}
+
+/// All text the model wrote, joined. Thoughts are not part of it.
+pub fn Interaction.text(x: Interaction) -> str {
+    let text = ""
+    for step in x.steps {
+        if step is .ModelOutput(output) {
+            for part in output.content {
+                if part is .Text(t) { text.push(t.text) }
+            }
+        }
+    }
+    text
+}
+
+/// The function calls to answer. Send one [[Step.function_result]] for each in the next request.
+pub fn Interaction.function_calls(x: Interaction) -> Vec<FunctionCall> {
+    let calls: Vec<FunctionCall> = []
+    for step in x.steps {
+        if step is .FunctionCall(call) { calls.push(call.clone()) }
+    }
+    calls
+}
+
+/// Every part the model output that is not text, such as generated images and audio.
+pub fn Interaction.media(x: Interaction) -> Vec<Content> {
+    let media: Vec<Content> = []
+    for step in x.steps {
+        if step is .ModelOutput(output) {
+            for part in output.content {
+                if !(part is .Text(_)) { media.push(part.clone()) }
+            }
+        }
+    }
+    media
+}
+
+/// The output text read as JSON, for a request that used [[ResponseFormat.json]].
+pub fn Interaction.decode<T: std.Json>(x: Interaction) -> T fails { std.json.Bad } {
+    std.json.decode<T>(x.text())?
+}

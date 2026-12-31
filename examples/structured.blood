@@ -1,0 +1,17 @@
+/// Gets an answer as a Blood struct.
+namespace examples.structured
+
+@derive(std.Json, std.JsonSchema)
+struct Recipe { name: str, minutes: u32, ingredients: Vec<str> }
+
+pub fn main() fails { interactions.Error, std.sys.IoError, std.json.Bad } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let client = interactions.Client.from_env()?
+        let reply = client.create(interactions.Request {
+            response_format: [interactions.ResponseFormat.json<Recipe>()],
+            ..interactions.Request.text("A simple pancake recipe.")
+        })?
+        let recipe = reply.decode<Recipe>()?
+        std.sys.Stdio.write_out("${recipe.name}, ${recipe.minutes} minutes: ${std.text.join(recipe.ingredients, ", ")}\n")?
+    }
+}

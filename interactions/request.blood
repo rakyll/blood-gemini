@@ -1,0 +1,325 @@
+namespace interactions
+
+/// The model for requests that name neither a model nor an agent.
+pub const DEFAULT_MODEL: str = "gemini-4-neon"
+
+/// What to send to [[Client.create]] or [[Client.stream]]. Empty fields are left out.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Request {
+    /// [[DEFAULT_MODEL]] when this and `agent` are empty. Do not set both.
+    @std.Json(omit_empty) pub model: str = "",
+    /// An agent such as `deep-research-preview-04-2026`, which needs `background: .Some(true)`.
+    @std.Json(omit_empty) pub agent: str = "",
+    @std.Json(omit_empty) pub agent_config: Option<AgentConfig> = .None,
+    pub input: Input,
+    @std.Json(omit_empty) pub system_instruction: str = "",
+    /// The `id` of the stored interaction this one continues. The API does not carry over `tools`,
+    /// `system_instruction` or `generation_config`, so send them each time.
+    @std.Json(omit_empty) pub previous_interaction_id: str = "",
+    @std.Json(omit_empty) pub tools: Vec<Tool> = [],
+    @std.Json(omit_empty) pub generation_config: Option<GenerationConfig> = .None,
+    @std.Json(omit_empty) pub response_format: Vec<ResponseFormat> = [],
+    /// `text`, `image`, `audio`, `video` or `document`.
+    @std.Json(omit_empty) pub response_modalities: Vec<str> = [],
+    /// Whether Google keeps the interaction so that it can be continued or fetched. It does unless
+    /// this is `.Some(false)`.
+    @std.Json(omit_empty) pub store: Option<bool> = .None,
+    /// Return at once and keep working; follow up with [[Client.wait]] or [[Client.resume]].
+    @std.Json(omit_empty) pub background: Option<bool> = .None,
+    /// `flex`, `standard` or `priority`.
+    @std.Json(omit_empty) pub service_tier: str = "",
+    @std.Json(omit_empty) pub safety_settings: Vec<SafetySetting> = [],
+    @std.Json(omit_empty) pub labels: Map<str, str> = Map.new<str, str>(),
+    @std.Json(omit_empty) pub webhook_config: Option<WebhookConfig> = .None,
+    /// The sandbox for agents: an environment id as a string, or an environment configuration.
+    @std.Json(omit_empty) pub environment: Option<std.json.Value> = .None,
+    /// From an interaction whose status is `RequiresContinuation`.
+    @std.Json(omit_empty) pub continuation_token: str = "",
+}
+
+/// A request that sends `text` to the default model.
+pub fn Request.text(text: str) -> Request { Request { input: .Text(text.clone()) } }
+
+@derive(std.Eq, std.Show)
+pub enum Input {
+    Text(str),
+    /// One user turn of several parts.
+    Content(Vec<Content>),
+    /// Function results, or a whole conversation.
+    Steps(Vec<Step>),
+}
+
+impl std.Json for Input {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(text) => text.to_json(mut out, mut at)
+            .Content(parts) => parts.to_json(mut out, mut at)
+            .Steps(steps) => steps.to_json(mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { Input.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let cursor = std.json.Cursor.new(bytes[at..bytes.len()])
+        if cursor.kind()? == .Str { return .Text(std.json.get_str(bytes, mut at)?) }
+        let tag = if cursor.next_elem()? is .Some(first) { first.opt_str("type")? ?? "" } else { "" }
+        match tag {
+            "text" | "image" | "audio" | "video" | "document" => .Content(Vec<Content>.from_json_at(bytes, mut at, depth)?)
+            _ => .Steps(Vec<Step>.from_json_at(bytes, mut at, depth)?)
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail missing("Input") }
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct GenerationConfig {
+    @std.Json(omit_empty) pub temperature: Option<f64> = .None,
+    @std.Json(omit_empty) pub top_p: Option<f64> = .None,
+    @std.Json(omit_empty) pub seed: Option<i32> = .None,
+    @std.Json(omit_empty) pub max_output_tokens: Option<u32> = .None,
+    @std.Json(omit_empty) pub stop_sequences: Vec<str> = [],
+    @std.Json(omit_empty) pub thinking_level: Option<ThinkingLevel> = .None,
+    @std.Json(omit_empty) pub thinking_summaries: Option<ThinkingSummaries> = .None,
+    @std.Json(omit_empty) pub tool_choice: Option<ToolChoice> = .None,
+    @std.Json(omit_empty) pub stream_function_call_arguments: Option<bool> = .None,
+    @std.Json(omit_empty) pub image_config: Option<ImageConfig> = .None,
+    @std.Json(omit_empty) pub video_config: Option<VideoConfig> = .None,
+    @std.Json(omit_empty) pub transcription_config: Option<TranscriptionConfig> = .None,
+    /// One voice, or one for each speaker.
+    @std.Json(omit_empty, rename: "structured_speech_config") pub speech: Vec<Speech> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "lowercase")
+pub enum ThinkingLevel { Minimal, Low, Medium, High, XHigh }
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "lowercase")
+pub enum ThinkingSummaries { Auto, None }
+
+/// Whether the model must call a function.
+@derive(std.Eq, std.Show)
+pub enum ToolChoice {
+    /// The model decides.
+    Auto,
+    /// It must call one.
+    Any,
+    /// It must not call any.
+    Never,
+    /// It decides, and calls are checked against the function's schema.
+    Validated,
+    /// `mode` applies to the named tools only.
+    Allowed(AllowedTools),
+}
+
+@derive(std.Json)
+priv struct ToolChoiceObject { allowed_tools: AllowedTools }
+
+impl std.Json for ToolChoice {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Auto => "auto".to_json(mut out, mut at)
+            .Any => "any".to_json(mut out, mut at)
+            .Never => "none".to_json(mut out, mut at)
+            .Validated => "validated".to_json(mut out, mut at)
+            .Allowed(tools) => ToolChoiceObject { allowed_tools: tools.clone() }.to_json(mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { ToolChoice.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        if std.json.Cursor.new(bytes[at..bytes.len()]).kind()? != .Str {
+            return .Allowed(ToolChoiceObject.from_json_at(bytes, mut at, depth)?.allowed_tools)
+        }
+        let start = at
+        match std.json.get_str(bytes, mut at)? {
+            "auto" => .Auto
+            "any" => .Any
+            "none" => .Never
+            "validated" => .Validated
+            _ => fail std.json.Bad { at: start, field: .None, expected: "ToolChoice", found: .Str }
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail missing("ToolChoice") }
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ImageConfig {
+    /// Such as `16:9`.
+    @std.Json(omit_empty) pub aspect_ratio: str = "",
+    /// `512`, `1K`, `2K`, `4K` or `8K`.
+    @std.Json(omit_empty) pub image_size: str = "",
+    /// `upscale` or `svg_layering`.
+    @std.Json(omit_empty) pub task: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct VideoConfig {
+    /// `text_to_video`, `image_to_video`, `reference_to_video`, `edit` or `extend`.
+    @std.Json(omit_empty) pub task: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct TranscriptionConfig {
+    @std.Json(omit_empty) pub language_codes: Vec<str> = [],
+    @std.Json(omit_empty) pub custom_vocabulary: Vec<str> = [],
+    @std.Json(omit_empty) pub adaptation_phrases: Vec<str> = [],
+    /// `"verbatim"`, `"smart"`, or an object that configures one of them.
+    @std.Json(omit_empty) pub mode: Option<std.json.Value> = .None,
+    @std.Json(omit_empty) pub timestamp_granularities: Vec<str> = [],
+    @std.Json(omit_empty) pub diarization_mode: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Speech {
+    @std.Json(omit_empty) pub voice: str = "",
+    @std.Json(omit_empty) pub language: str = "",
+    /// The speaker's name as it appears in the prompt.
+    @std.Json(omit_empty) pub speaker: str = "",
+}
+
+/// The kind of output to produce.
+@derive(std.Eq, std.Show)
+pub enum ResponseFormat {
+    Text(TextFormat),
+    Image(ImageFormat),
+    Audio(AudioFormat),
+    Video(VideoFormat),
+    /// A format this version does not know, sent as given.
+    Other(std.json.Value),
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct TextFormat {
+    /// `text/plain` or `application/json`.
+    @std.Json(omit_empty) pub mime_type: str = "",
+    @std.Json(omit_empty) pub schema: Option<std.json.Value> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ImageFormat {
+    @std.Json(omit_empty) pub mime_type: str = "",
+    /// `inline` or `uri`.
+    @std.Json(omit_empty) pub delivery: str = "",
+    @std.Json(omit_empty) pub aspect_ratio: str = "",
+    @std.Json(omit_empty) pub image_size: str = "",
+    /// `auto`, `transparent` or `opaque`.
+    @std.Json(omit_empty) pub background: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct AudioFormat {
+    @std.Json(omit_empty) pub mime_type: str = "",
+    /// `inline` or `uri`.
+    @std.Json(omit_empty) pub delivery: str = "",
+    @std.Json(omit_empty) pub sample_rate: Option<u32> = .None,
+    @std.Json(omit_empty) pub bit_rate: Option<u32> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct VideoFormat {
+    /// `inline` or `uri`.
+    @std.Json(omit_empty) pub delivery: str = "",
+    @std.Json(omit_empty) pub aspect_ratio: str = "",
+    /// Such as `8s`.
+    @std.Json(omit_empty) pub duration: str = "",
+    @std.Json(omit_empty) pub resolution: str = "",
+}
+
+/// JSON that matches `T`, which derives `std.Json` and `std.JsonSchema`. Read it back with
+/// [[Interaction.decode]].
+pub fn ResponseFormat.json<T: std.JsonSchema>() -> ResponseFormat {
+    .Text(TextFormat { mime_type: "application/json", schema: .Some(T.json_schema()) })
+}
+
+impl std.Json for ResponseFormat {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(f) => put_tagged("text", f, mut out, mut at)
+            .Image(f) => put_tagged("image", f, mut out, mut at)
+            .Audio(f) => put_tagged("audio", f, mut out, mut at)
+            .Video(f) => put_tagged("video", f, mut out, mut at)
+            .Other(v) => v.to_json(mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { ResponseFormat.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        match read_tag(bytes, at)? {
+            "text" => .Text(TextFormat.from_json_at(bytes, mut at, depth)?)
+            "image" => .Image(ImageFormat.from_json_at(bytes, mut at, depth)?)
+            "audio" => .Audio(AudioFormat.from_json_at(bytes, mut at, depth)?)
+            "video" => .Video(VideoFormat.from_json_at(bytes, mut at, depth)?)
+            _ => .Other(std.json.Value.from_json_at(bytes, mut at, depth)?)
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail missing("ResponseFormat") }
+}
+
+@derive(std.Eq, std.Show)
+pub enum AgentConfig {
+    DeepResearch(DeepResearchConfig),
+    Antigravity(AntigravityConfig),
+    Dynamic,
+    /// A configuration this version does not know, sent as given.
+    Other(std.json.Value),
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DeepResearchConfig {
+    @std.Json(omit_empty) pub thinking_summaries: Option<ThinkingSummaries> = .None,
+    /// `off` or `auto`.
+    @std.Json(omit_empty) pub visualization: str = "",
+    @std.Json(omit_empty) pub collaborative_planning: Option<bool> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct AntigravityConfig {
+    @std.Json(omit_empty) pub model: str = "",
+    /// A decimal number; the API writes 64-bit integers as strings.
+    @std.Json(omit_empty) pub max_total_tokens: str = "",
+}
+
+impl std.Json for AgentConfig {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .DeepResearch(c) => put_tagged("deep-research", c, mut out, mut at)
+            .Antigravity(c) => put_tagged("antigravity", c, mut out, mut at)
+            .Dynamic => put_tagged("dynamic", Empty {}, mut out, mut at)
+            .Other(v) => v.to_json(mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { AgentConfig.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        match read_tag(bytes, at)? {
+            "deep-research" => .DeepResearch(DeepResearchConfig.from_json_at(bytes, mut at, depth)?)
+            "antigravity" => .Antigravity(AntigravityConfig.from_json_at(bytes, mut at, depth)?)
+            "dynamic" => {
+                let _ = Empty.from_json_at(bytes, mut at, depth)?
+                .Dynamic
+            }
+            _ => .Other(std.json.Value.from_json_at(bytes, mut at, depth)?)
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail missing("AgentConfig") }
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SafetySetting {
+    @std.Json(rename: "type") pub category: HarmCategory,
+    pub threshold: HarmThreshold,
+    /// `severity` or `probability`.
+    @std.Json(omit_empty) pub method: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum HarmCategory { HateSpeech, DangerousContent, Harassment, SexuallyExplicit, Jailbreak }
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum HarmThreshold { BlockLowAndAbove, BlockMediumAndAbove, BlockOnlyHigh, Off }
+
+/// Where the API reports progress of a background interaction.
+@derive(std.Json, std.Eq, std.Show)
+pub struct WebhookConfig {
+    @std.Json(omit_empty) pub uris: Vec<str> = [],
+    @std.Json(omit_empty) pub user_metadata: Option<std.json.Value> = .None,
+}

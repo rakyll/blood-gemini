@@ -1,0 +1,24 @@
+/// Prints an answer while it is written, and the thinking behind it to standard error.
+namespace examples.stream
+
+pub fn main() fails { interactions.Error, std.sys.IoError } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let client = interactions.Client.from_env()?
+        let events = client.stream(interactions.Request {
+            generation_config: .Some(interactions.GenerationConfig { thinking_level: .Some(.High), thinking_summaries: .Some(.Auto) }),
+            ..interactions.Request.text("What is 17 * 23? Show your steps.")
+        })?
+        defer interactions.Stream.close(move events)
+        while events.next()? is .Some(event) {
+            match event {
+                .StepDelta { delta: .Text(text), .. } => std.sys.Stdio.write_out(text)?
+                .StepDelta { delta: .ThoughtSummary(.Text(thought)), .. } => std.sys.Stdio.eprintln(thought.text)
+                .Completed { interaction } => {
+                    let tokens = if interaction.usage is .Some(usage) { usage.total_tokens } else { 0 }
+                    std.sys.Stdio.write_out("\n($tokens tokens)\n")?
+                }
+                _ => {}
+            }
+        }
+    }
+}

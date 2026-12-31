@@ -1,0 +1,132 @@
+namespace interactions
+
+/// Something the model may use while it answers. Google runs every tool except `Function` and
+/// `ComputerUse`, which come back as [[FunctionCall]] steps for your program to run.
+@derive(std.Eq, std.Show)
+pub enum Tool {
+    Function(Function),
+    GoogleSearch(GoogleSearch),
+    CodeExecution,
+    UrlContext,
+    GoogleMaps(GoogleMaps),
+    FileSearch(FileSearch),
+    McpServer(McpServer),
+    ComputerUse(ComputerUse),
+    ToolSearch(ToolSearch),
+    /// A tool this version does not know, sent as given.
+    Other(std.json.Value),
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Function {
+    pub name: str = "",
+    @std.Json(omit_empty) pub description: str = "",
+    /// JSON Schema of the arguments.
+    @std.Json(omit_empty) pub parameters: Option<std.json.Value> = .None,
+    @std.Json(omit_empty) pub defer_loading: Option<bool> = .None,
+    @std.Json(omit_empty) pub short_description: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct GoogleSearch {
+    /// `web_search` and `image_search`; empty means web.
+    @std.Json(omit_empty) pub search_types: Vec<str> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct GoogleMaps {
+    @std.Json(omit_empty) pub latitude: Option<f64> = .None,
+    @std.Json(omit_empty) pub longitude: Option<f64> = .None,
+    @std.Json(omit_empty) pub enable_widget: Option<bool> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct FileSearch {
+    @std.Json(omit_empty) pub file_search_store_names: Vec<str> = [],
+    @std.Json(omit_empty) pub top_k: Option<u32> = .None,
+    @std.Json(omit_empty) pub metadata_filter: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct McpServer {
+    pub name: str = "",
+    pub url: str = "",
+    @std.Json(omit_empty) pub headers: Map<str, str> = Map.new<str, str>(),
+    @std.Json(omit_empty) pub allowed_tools: Vec<AllowedTools> = [],
+    @std.Json(omit_empty) pub credential: str = "",
+    @std.Json(omit_empty) pub defer_loading: Option<bool> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ComputerUse {
+    /// `browser`, `mobile` or `desktop`.
+    pub environment: str = "browser",
+    @std.Json(omit_empty) pub excluded_predefined_functions: Vec<str> = [],
+    @std.Json(omit_empty) pub enable_prompt_injection_detection: Option<bool> = .None,
+    @std.Json(omit_empty) pub disabled_safety_policies: Vec<str> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ToolSearch {
+    @std.Json(omit_empty) pub name: str = "",
+    @std.Json(omit_empty) pub description: str = "",
+    @std.Json(omit_empty) pub parameters: Option<std.json.Value> = .None,
+    /// `server` or `client`.
+    @std.Json(omit_empty) pub execution: str = "",
+}
+
+/// A tool-choice mode, and the tools it applies to.
+@derive(std.Json, std.Eq, std.Show)
+pub struct AllowedTools {
+    /// `auto`, `any`, `none` or `validated`.
+    @std.Json(omit_empty) pub mode: str = "",
+    @std.Json(omit_empty) pub tools: Vec<str> = [],
+}
+
+/// A function whose arguments are the fields of `T`, which derives `std.Json` and
+/// `std.JsonSchema`. Read them back with [[FunctionCall.decode]].
+pub fn Tool.function<T: std.JsonSchema>(name: str, description: str) -> Tool {
+    .Function(Function { name: name.clone(), description: description.clone(), parameters: .Some(T.json_schema()) })
+}
+
+/// Google Search with its default settings.
+pub fn Tool.google_search() -> Tool { .GoogleSearch(GoogleSearch {}) }
+
+impl std.Json for Tool {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Function(t) => put_tagged("function", t, mut out, mut at)
+            .GoogleSearch(t) => put_tagged("google_search", t, mut out, mut at)
+            .CodeExecution => put_tagged("code_execution", Empty {}, mut out, mut at)
+            .UrlContext => put_tagged("url_context", Empty {}, mut out, mut at)
+            .GoogleMaps(t) => put_tagged("google_maps", t, mut out, mut at)
+            .FileSearch(t) => put_tagged("file_search", t, mut out, mut at)
+            .McpServer(t) => put_tagged("mcp_server", t, mut out, mut at)
+            .ComputerUse(t) => put_tagged("computer_use", t, mut out, mut at)
+            .ToolSearch(t) => put_tagged("tool_search", t, mut out, mut at)
+            .Other(v) => v.to_json(mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { Tool.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        match read_tag(bytes, at)? {
+            "function" => .Function(Function.from_json_at(bytes, mut at, depth)?)
+            "google_search" => .GoogleSearch(GoogleSearch.from_json_at(bytes, mut at, depth)?)
+            "code_execution" => {
+                let _ = Empty.from_json_at(bytes, mut at, depth)?
+                .CodeExecution
+            }
+            "url_context" => {
+                let _ = Empty.from_json_at(bytes, mut at, depth)?
+                .UrlContext
+            }
+            "google_maps" => .GoogleMaps(GoogleMaps.from_json_at(bytes, mut at, depth)?)
+            "file_search" => .FileSearch(FileSearch.from_json_at(bytes, mut at, depth)?)
+            "mcp_server" => .McpServer(McpServer.from_json_at(bytes, mut at, depth)?)
+            "computer_use" => .ComputerUse(ComputerUse.from_json_at(bytes, mut at, depth)?)
+            "tool_search" => .ToolSearch(ToolSearch.from_json_at(bytes, mut at, depth)?)
+            _ => .Other(std.json.Value.from_json_at(bytes, mut at, depth)?)
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail missing("Tool") }
+}

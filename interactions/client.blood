@@ -1,0 +1,140 @@
+namespace interactions
+
+/// The Interactions API. Its calls need an `http.Client`, so a test can answer them with
+/// `http.Client.Stub`.
+pub struct Client {
+    priv api_key: std.Redacted<str>,
+    pub base_url: str = "https://generativelanguage.googleapis.com",
+    /// Limits for calls that wait for a whole reply. Long answers take minutes.
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 600_000, total_ms: 600_000, idle_ms: 600_000 },
+    /// Limits for streams, which may pause while the model thinks.
+    pub stream_timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 600_000, total_ms: 0, idle_ms: 600_000 },
+    /// The largest reply to accept. Generated media arrives inside the JSON.
+    pub max_response_bytes: u64 = 134_217_728,
+}
+
+/// A client for the Gemini API.
+pub fn Client.new(api_key: str) -> Client { Client { api_key: std.Redacted.new(api_key.clone()) } }
+
+/// A client for the Gemini API with the key in `GEMINI_API_KEY`, or else in `GOOGLE_API_KEY`.
+pub fn Client.from_env() -> Client needs { std.sys.Env } fails { Error } {
+    for name in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+        if std.sys.Env.var_non_empty(name) is .Some(key) { return Client.new(key) }
+    }
+    fail Error.MissingApiKey
+}
+
+/// Runs `request` and waits for the result. With `background` set it returns at once instead, with
+/// the status `InProgress`.
+pub fn Client.create(c: Client, request: Request) -> Interaction needs { http.Client } fails { Error } {
+    let body = encode_request(request)?
+    parse_interaction(c.send(c.http_request(.Post, "interactions")?.with_json_body(body))?)?
+}
+
+/// Runs `request` and streams what the model does as it happens.
+pub fn Client.stream(c: Client, request: Request) -> Stream needs { http.Client } fails { Error } {
+    let body = encode_request(request)?
+    // `stream` changes the reply's format, so it is set here and not in `Request`.
+    let streaming = "{\"stream\":true,${body[1..body.len()]}"
+    c.open_stream(c.http_request(.Post, "interactions")?.with_json_body(streaming))?
+}
+
+/// A stored interaction.
+pub fn Client.get(c: Client, id: str) -> Interaction needs { http.Client } fails { Error } {
+    parse_interaction(c.send(c.http_request(.Get, interaction_path(id)?)?)?)?
+}
+
+/// Streams a stored interaction. It starts after the event `last_event_id`, or at the beginning
+/// when that is empty.
+pub fn Client.resume(c: Client, id: str, last_event_id: str = "") -> Stream needs { http.Client } fails { Error } {
+    let path = "${interaction_path(id)?}?stream=true"
+    if last_event_id.len() > 0 {
+        path.push("&last_event_id=")
+        std.url.encode_component(mut path, last_event_id)
+    }
+    c.open_stream(c.http_request(.Get, path)?)?
+}
+
+/// Stops an interaction that runs in the background.
+pub fn Client.cancel(c: Client, id: str) -> Interaction needs { http.Client } fails { Error } {
+    parse_interaction(c.send(c.http_request(.Post, "${interaction_path(id)?}/cancel")?.with_json_body("{}"))?)?
+}
+
+/// Deletes a stored interaction.
+pub fn Client.delete(c: Client, id: str) needs { http.Client } fails { Error } {
+    let _ = c.send(c.http_request(.Delete, interaction_path(id)?)?)?
+}
+
+/// Fetches a background interaction every `interval` until it is no longer in progress. It has no
+/// time limit of its own: use `std.tasks.with_timeout`.
+pub fn Client.wait(c: Client, id: str, interval: std.time.Duration) -> Interaction needs { http.Client, std.tasks.Tasks } fails { Error } {
+    loop {
+        let interaction = c.get(id)?
+        if interaction.status != .InProgress { break interaction }
+        std.tasks.sleep(interval) catch { std.tasks.Cancelled {} => fail Error.Cancelled }
+    }
+}
+
+priv fn encode_request(request: Request) -> str fails { Error } {
+    if !request.model.is_empty() && !request.agent.is_empty() {
+        fail Error.InvalidRequest { message: "set model or agent, not both" }
+    }
+    if request.model.is_empty() && request.agent.is_empty() {
+        return std.json.encode(Request { model: DEFAULT_MODEL, ..request.clone() })
+    }
+    std.json.encode(request)
+}
+
+/// The path of one interaction. An empty id would address the whole collection.
+priv fn interaction_path(id: str) -> str fails { Error } {
+    if id.is_empty() { fail Error.InvalidRequest { message: "the interaction has no id; was it created with store: false?" } }
+    let path = "interactions/"
+    std.url.encode_component(mut path, id)
+    path
+}
+
+priv fn Client.http_request(c: Client, method: http.Method, path: str) -> http.ClientRequest fails { Error } {
+    http.ClientRequest.new(method, "${c.base_url}/v1beta/$path")
+        .with_timeout(c.timeout)
+        .with_max_response_bytes(c.max_response_bytes)
+        .with_header("x-goog-api-key", c.api_key.expose()) catch {
+        // The cause is not passed on because it could quote the key.
+        _ => fail Error.InvalidRequest { message: "the API key does not fit in a header" },
+    }
+}
+
+priv fn Client.send(c: Client, request: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { Error } {
+    let response = http.Client.execute(request) catch { err => fail Error.Http(err) }
+    if !response.is_ok() { fail api_error(response.status, response.bytes()) }
+    response
+}
+
+priv fn Client.open_stream(c: Client, move request: http.ClientRequest) -> Stream needs { http.Client } fails { Error } {
+    let opened = http.Client.open(request.with_timeout(c.stream_timeout)) catch { err => fail Error.Http(err) }
+    let (status, _, body) = http.OpenedResponse.into_parts(move opened)
+    if status >= 200 && status < 300 {
+        return Stream { body: move body, lines: LineBuffer {}, ended: false, last_event_id: "" }
+    }
+    let text = read_error_body(mut body)
+    http.Client.close_body_quiet(move body)
+    fail api_error(status, text)
+}
+
+/// Up to 64 KiB of an error reply. A failure to read it must not hide the status.
+priv fn read_error_body(mut body: http.BodyHandle) -> Vec<u8> needs { http.Client } {
+    let bytes: Vec<u8> = []
+    while bytes.len() < 65_536 {
+        let chunk = http.Client.read_body(mut body, http.CLIENT_READ_CHUNK_BYTES) catch {
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } => http.ClientBodyChunk { done: true },
+        }
+        for b in chunk.data { bytes.push(b) }
+        if chunk.done { break }
+    }
+    bytes
+}
+
+priv fn parse_interaction(response: http.ClientResponse) -> Interaction fails { Error } {
+    try { std.json.decode_bytes<Interaction>(response.bytes())? } catch {
+        err => fail Error.InvalidResponse { message: err.format_in(response.bytes()) },
+    }
+}

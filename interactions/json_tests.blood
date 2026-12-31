@@ -1,0 +1,40 @@
+namespace interactions
+
+priv fn round_trips<T: std.Json>(text: str) -> bool fails { std.json.Bad } {
+    std.json.encode(std.json.decode<T>(text)?) == text
+}
+
+test "steps, content and tools of an unknown type survive a round trip" {
+    assert round_trips<Vec<Step>>(r#"[{"type":"new_step","x":[1.10]},{"type":"model_output","content":[{"type":"hologram","z":{}}]}]"#)?
+    assert round_trips<Vec<Tool>>(r#"[{"type":"time_travel","to":1999}]"#)?
+    assert std.json.decode<Status>(r#""paused""#)? == .Other("paused")
+}
+
+test "an unknown stream event and delta are passed on" {
+    let (event, _) = parse_event(r#"{"event_type":"step.rewind","index":2}"#)?
+    assert event is .Other { event_type, .. } && event_type == "step.rewind"
+    let (delta, _) = parse_event(r#"{"event_type":"step.delta","index":2,"delta":{"type":"smell","of":"tea"}}"#)?
+    assert delta is .StepDelta { delta: .Other(_), .. }
+}
+
+test "a step sent back keeps its signature" {
+    assert round_trips<Step>(r#"{"type":"thought","signature":"abc"}"#)?
+    assert round_trips<Step>(r#"{"type":"google_search_call","id":"1","arguments":{"queries":["a"]},"signature":"s"}"#)?
+}
+
+test "input is a string, content or steps" {
+    assert round_trips<Input>(r#""hi""#)?
+    assert std.json.decode<Input>(r#"[{"type":"text","text":"a"}]"#)? is .Content(_)
+    assert std.json.decode<Input>(r#"[{"type":"user_input","content":[]}]"#)? is .Steps(_)
+}
+
+test "tool choice is a word or a list of allowed tools" {
+    assert round_trips<ToolChoice>(r#""none""#)?
+    assert round_trips<ToolChoice>(r#"{"allowed_tools":{"mode":"any","tools":["f"]}}"#)?
+}
+
+test "inline media holds base64 and gives the bytes back" {
+    let image = Content.image([1, 2, 3], "image/png")
+    assert std.json.encode(image) == r#"{"type":"image","data":"AQID","mime_type":"image/png"}"#
+    assert image.to_bytes()? == [1, 2, 3]
+}

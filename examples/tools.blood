@@ -1,0 +1,50 @@
+/// Lets the model call a function until it has what it needs, streaming each interaction.
+namespace examples.tools
+
+@derive(std.Json, std.JsonSchema)
+struct WeatherArgs { city: str }
+
+@derive(std.Json)
+struct Weather { celsius: i64, sky: str }
+
+fn weather(args: WeatherArgs) -> Weather {
+    if args.city.contains("Paris") { Weather { celsius: 18, sky: "cloudy" } } else { Weather { celsius: 27, sky: "clear" } }
+}
+
+fn answer(call: interactions.FunctionCall) -> interactions.Step fails { interactions.Error } {
+    if call.name != "get_weather" { return interactions.Step.function_error(call, "no such function") }
+    let args = call.decode<WeatherArgs>() catch { err => return interactions.Step.function_error(call, err.format()) }
+    interactions.Step.function_result(call, weather(args))?
+}
+
+fn run(client: interactions.Client, request: interactions.Request) -> interactions.Interaction needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
+    let events = client.stream(request)?
+    defer interactions.Stream.close(move events)
+    let all = interactions.Collector.new()
+    while events.next()? is .Some(event) {
+        if event is .StepDelta { delta: .Text(text), .. } { std.sys.Stdio.write_out(text)? }
+        all.push(event)
+    }
+    all.finish()?
+}
+
+pub fn main() fails { interactions.Error, std.sys.IoError } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let client = interactions.Client.from_env()?
+        let tools: Vec<interactions.Tool> = [interactions.Tool.function<WeatherArgs>("get_weather", "The current weather in a city.")]
+        let interaction = run(client, interactions.Request { tools: tools.clone(), ..interactions.Request.text("Is it warmer in Paris or Rome right now?") })?
+        while interaction.status == .RequiresAction {
+            let results: Vec<interactions.Step> = []
+            for call in interaction.function_calls() {
+                std.sys.Stdio.eprintln("${call.name}(${call.arguments})")
+                results.push(answer(call)?)
+            }
+            interaction = run(client, interactions.Request {
+                input: .Steps(results),
+                previous_interaction_id: interaction.id.clone(),
+                tools: tools.clone(),
+            })?
+        }
+        std.sys.Stdio.write_out("\n")?
+    }
+}

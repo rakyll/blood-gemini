@@ -1,0 +1,33 @@
+/// JSON helpers for the API's unions: objects told apart by a `type` key. Each union decodes a
+/// `type` it does not know into an `Other` variant that keeps the whole value, so a new server
+/// feature cannot make a response unreadable.
+namespace interactions
+
+/// Payload of a union member that has no fields besides its `type`.
+@derive(std.Json, std.Eq, std.Show, Copy)
+priv struct Empty {}
+
+/// Writes `x`, which must encode as an object, with a leading `"type": tag` member.
+priv fn put_tagged<T: std.Json>(tag: str, x: T, mut out: [u8], mut at: u64) {
+    std.json.put(mut out, mut at, "{\"type\":")
+    std.json.put_str(mut out, mut at, tag)
+    let open = at
+    x.to_json(mut out, mut at)
+    // Join the two objects by overwriting the payload's `{`.
+    let empty = at == open + 2
+    if open < out.len() { out[open] = if empty { '}' } else { ',' } }
+    if empty { at = open + 1 }
+}
+
+/// The `type` of the object at `at`, or `""` when it has none.
+priv fn read_tag(bytes: [u8], at: u64) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(bytes[at..bytes.len()]).opt_str("type")? ?? ""
+}
+
+/// The failure for a required union field that is not there.
+priv fn missing(move expected: str) -> std.json.Bad {
+    std.json.Bad { at: 0, field: .None, expected, found: .Missing }
+}
+
+/// `{}`, the arguments of a call that takes none.
+priv fn empty_object() -> std.json.Value { std.json.object().finish() }

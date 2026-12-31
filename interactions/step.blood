@@ -1,0 +1,320 @@
+namespace interactions
+
+/// One thing that happened in an interaction, in order: input, a thought, a tool call and its
+/// result, or output. To continue a conversation without storing it, send every step back
+/// unchanged, `signature`s included.
+@derive(std.Eq, std.Show)
+pub enum Step {
+    UserInput(UserInput),
+    SystemInput(SystemInput),
+    ModelOutput(ModelOutput),
+    Thought(Thought),
+    /// The model asks your program to run a function. Answer with [[Step.function_result]].
+    FunctionCall(FunctionCall),
+    FunctionResult(FunctionResult),
+    McpCall(McpCall),
+    McpResult(McpResult),
+    CodeExecutionCall(CodeExecutionCall),
+    CodeExecutionResult(CodeExecutionResult),
+    GoogleSearchCall(GoogleSearchCall),
+    GoogleSearchResult(GoogleSearchResult),
+    GoogleMapsCall(GoogleMapsCall),
+    GoogleMapsResult(GoogleMapsResult),
+    UrlContextCall(UrlContextCall),
+    UrlContextResult(UrlContextResult),
+    FileSearchCall(FileSearchCall),
+    FileSearchResult(FileSearchResult),
+    ToolSearchCall(ToolSearchCall),
+    ToolSearchResult(ToolSearchResult),
+    ProcessingCall(ProcessingCall),
+    ProcessingResult(ProcessingResult),
+    /// A step type this version does not know, kept whole.
+    Other(std.json.Value),
+}
+
+// Every field has a default because a stream announces a step before it has its fields.
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct UserInput { pub content: Vec<Content> = [] }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SystemInput {
+    @std.Json(omit_empty) pub content: Vec<Content> = [],
+    @std.Json(omit_empty) pub added_tools: Vec<Tool> = [],
+    @std.Json(omit_empty) pub removed_tools: Vec<Tool> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ModelOutput { pub content: Vec<Content> = [] }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Thought {
+    @std.Json(omit_empty) pub signature: str = "",
+    /// Filled when `GenerationConfig.thinking_summaries` is `Auto`.
+    @std.Json(omit_empty) pub summary: Vec<Content> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct FunctionCall {
+    pub id: str = "",
+    pub name: str = "",
+    pub arguments: std.json.Value = empty_object(),
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct FunctionResult {
+    pub call_id: str = "",
+    @std.Json(omit_empty) pub name: str = "",
+    /// A string, an object, or a list of content.
+    pub result: std.json.Value = std.json.Value.Null,
+    @std.Json(omit_empty) pub is_error: Option<bool> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct McpCall {
+    pub id: str = "",
+    pub name: str = "",
+    pub server_name: str = "",
+    pub arguments: std.json.Value = empty_object(),
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct McpResult {
+    pub call_id: str = "",
+    @std.Json(omit_empty) pub name: str = "",
+    @std.Json(omit_empty) pub server_name: str = "",
+    pub result: std.json.Value = std.json.Value.Null,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Code {
+    @std.Json(omit_empty) pub language: str = "",
+    @std.Json(omit_empty) pub code: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CodeExecutionCall {
+    pub id: str = "",
+    pub arguments: Code = Code {},
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CodeExecutionResult {
+    pub call_id: str = "",
+    /// The program's output as a string, or a list of content.
+    pub result: std.json.Value = std.json.Value.Null,
+    @std.Json(omit_empty) pub is_error: Option<bool> = .None,
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Queries { @std.Json(omit_empty) pub queries: Vec<str> = [] }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct GoogleSearchCall {
+    pub id: str = "",
+    pub arguments: Queries = Queries {},
+    @std.Json(omit_empty) pub search_type: str = "",
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SearchSuggestions {
+    /// HTML that Google's terms require you to show with a grounded answer.
+    @std.Json(omit_empty) pub search_suggestions: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct GoogleSearchResult {
+    pub call_id: str = "",
+    pub result: Vec<SearchSuggestions> = [],
+    @std.Json(omit_empty) pub is_error: Option<bool> = .None,
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct GoogleMapsCall {
+    pub id: str = "",
+    pub arguments: Queries = Queries {},
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Place {
+    @std.Json(omit_empty) pub place_id: str = "",
+    @std.Json(omit_empty) pub name: str = "",
+    @std.Json(omit_empty) pub url: str = "",
+    @std.Json(omit_empty) pub review_snippets: Vec<ReviewSnippet> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Places {
+    @std.Json(omit_empty) pub places: Vec<Place> = [],
+    @std.Json(omit_empty) pub widget_context_token: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct GoogleMapsResult {
+    pub call_id: str = "",
+    pub result: Vec<Places> = [],
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Urls { @std.Json(omit_empty) pub urls: Vec<str> = [] }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct UrlContextCall {
+    pub id: str = "",
+    pub arguments: Urls = Urls {},
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct UrlStatus {
+    @std.Json(omit_empty) pub url: str = "",
+    /// `success`, `error`, `paywall` or `unsafe`.
+    @std.Json(omit_empty) pub status: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct UrlContextResult {
+    pub call_id: str = "",
+    pub result: Vec<UrlStatus> = [],
+    @std.Json(omit_empty) pub is_error: Option<bool> = .None,
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct FileSearchCall {
+    pub id: str = "",
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct FileSearchResult {
+    pub call_id: str = "",
+    /// Only streams carry this.
+    @std.Json(omit_empty) pub result: Vec<std.json.Value> = [],
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct FunctionNames { @std.Json(omit_empty) pub function_names: Vec<str> = [] }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ToolSearchCall {
+    pub id: str = "",
+    pub arguments: FunctionNames = FunctionNames {},
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ToolSearchResult {
+    pub call_id: str = "",
+    @std.Json(omit_empty) pub result: Vec<Tool> = [],
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProcessingCall {
+    pub id: str = "",
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProcessingResult {
+    pub call_id: str = "",
+    @std.Json(omit_empty) pub signature: str = "",
+}
+
+/// A user turn holding one piece of text.
+pub fn Step.user(text: str) -> Step { .UserInput(UserInput { content: [Content.text(text)] }) }
+
+/// The answer to `call`. `result` is encoded as JSON; a `str` is sent as text.
+pub fn Step.function_result<T: std.Json>(call: FunctionCall, result: T) -> Step fails { Error } {
+    let value = try { std.json.decode<std.json.Value>(std.json.encode(result))? } catch {
+        err => fail Error.InvalidRequest { message: "function result: ${err.format()}" },
+    }
+    // The API takes a string, an object or a list of content, so other JSON is sent as its text.
+    let sent = match value {
+        .Object { .. } | .Str { .. } => value
+        _ => std.json.Value.Str { value: std.json.encode(value) }
+    }
+    .FunctionResult(FunctionResult { call_id: call.id.clone(), name: call.name.clone(), result: sent })
+}
+
+/// Tells the model that `call` failed and why.
+pub fn Step.function_error(call: FunctionCall, message: str) -> Step {
+    .FunctionResult(FunctionResult {
+        call_id: call.id.clone(),
+        name: call.name.clone(),
+        result: .Str { value: message.clone() },
+        is_error: .Some(true),
+    })
+}
+
+/// The call's arguments as `T`.
+pub fn FunctionCall.decode<T: std.Json>(call: FunctionCall) -> T fails { std.json.Bad } {
+    std.json.decode<T>(std.json.encode(call.arguments))?
+}
+
+impl std.Json for Step {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .UserInput(s) => put_tagged("user_input", s, mut out, mut at)
+            .SystemInput(s) => put_tagged("system_input", s, mut out, mut at)
+            .ModelOutput(s) => put_tagged("model_output", s, mut out, mut at)
+            .Thought(s) => put_tagged("thought", s, mut out, mut at)
+            .FunctionCall(s) => put_tagged("function_call", s, mut out, mut at)
+            .FunctionResult(s) => put_tagged("function_result", s, mut out, mut at)
+            .McpCall(s) => put_tagged("mcp_server_tool_call", s, mut out, mut at)
+            .McpResult(s) => put_tagged("mcp_server_tool_result", s, mut out, mut at)
+            .CodeExecutionCall(s) => put_tagged("code_execution_call", s, mut out, mut at)
+            .CodeExecutionResult(s) => put_tagged("code_execution_result", s, mut out, mut at)
+            .GoogleSearchCall(s) => put_tagged("google_search_call", s, mut out, mut at)
+            .GoogleSearchResult(s) => put_tagged("google_search_result", s, mut out, mut at)
+            .GoogleMapsCall(s) => put_tagged("google_maps_call", s, mut out, mut at)
+            .GoogleMapsResult(s) => put_tagged("google_maps_result", s, mut out, mut at)
+            .UrlContextCall(s) => put_tagged("url_context_call", s, mut out, mut at)
+            .UrlContextResult(s) => put_tagged("url_context_result", s, mut out, mut at)
+            .FileSearchCall(s) => put_tagged("file_search_call", s, mut out, mut at)
+            .FileSearchResult(s) => put_tagged("file_search_result", s, mut out, mut at)
+            .ToolSearchCall(s) => put_tagged("tool_search_call", s, mut out, mut at)
+            .ToolSearchResult(s) => put_tagged("tool_search_result", s, mut out, mut at)
+            .ProcessingCall(s) => put_tagged("processing_call", s, mut out, mut at)
+            .ProcessingResult(s) => put_tagged("processing_result", s, mut out, mut at)
+            .Other(v) => v.to_json(mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { Step.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        match read_tag(bytes, at)? {
+            "user_input" => .UserInput(UserInput.from_json_at(bytes, mut at, depth)?)
+            "system_input" => .SystemInput(SystemInput.from_json_at(bytes, mut at, depth)?)
+            "model_output" => .ModelOutput(ModelOutput.from_json_at(bytes, mut at, depth)?)
+            "thought" => .Thought(Thought.from_json_at(bytes, mut at, depth)?)
+            "function_call" => .FunctionCall(FunctionCall.from_json_at(bytes, mut at, depth)?)
+            "function_result" => .FunctionResult(FunctionResult.from_json_at(bytes, mut at, depth)?)
+            "mcp_server_tool_call" => .McpCall(McpCall.from_json_at(bytes, mut at, depth)?)
+            "mcp_server_tool_result" => .McpResult(McpResult.from_json_at(bytes, mut at, depth)?)
+            "code_execution_call" => .CodeExecutionCall(CodeExecutionCall.from_json_at(bytes, mut at, depth)?)
+            "code_execution_result" => .CodeExecutionResult(CodeExecutionResult.from_json_at(bytes, mut at, depth)?)
+            "google_search_call" => .GoogleSearchCall(GoogleSearchCall.from_json_at(bytes, mut at, depth)?)
+            "google_search_result" => .GoogleSearchResult(GoogleSearchResult.from_json_at(bytes, mut at, depth)?)
+            "google_maps_call" => .GoogleMapsCall(GoogleMapsCall.from_json_at(bytes, mut at, depth)?)
+            "google_maps_result" => .GoogleMapsResult(GoogleMapsResult.from_json_at(bytes, mut at, depth)?)
+            "url_context_call" => .UrlContextCall(UrlContextCall.from_json_at(bytes, mut at, depth)?)
+            "url_context_result" => .UrlContextResult(UrlContextResult.from_json_at(bytes, mut at, depth)?)
+            "file_search_call" => .FileSearchCall(FileSearchCall.from_json_at(bytes, mut at, depth)?)
+            "file_search_result" => .FileSearchResult(FileSearchResult.from_json_at(bytes, mut at, depth)?)
+            "tool_search_call" => .ToolSearchCall(ToolSearchCall.from_json_at(bytes, mut at, depth)?)
+            "tool_search_result" => .ToolSearchResult(ToolSearchResult.from_json_at(bytes, mut at, depth)?)
+            "processing_call" => .ProcessingCall(ProcessingCall.from_json_at(bytes, mut at, depth)?)
+            "processing_result" => .ProcessingResult(ProcessingResult.from_json_at(bytes, mut at, depth)?)
+            _ => .Other(std.json.Value.from_json_at(bytes, mut at, depth)?)
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail missing("Step") }
+}

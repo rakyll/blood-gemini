@@ -1,0 +1,99 @@
+namespace interactions
+
+/// Why a call failed.
+@derive(std.Eq)
+pub enum Error {
+    /// The request did not complete: DNS, TLS, a timeout, a dropped connection.
+    Http(http.ClientError),
+    /// The API refused the request. `code` is its machine-readable name, such as
+    /// `invalid_request` or `not_found`.
+    Api { status: u16, code: str, message: str },
+    /// The API reported a failure after the stream had started.
+    Stream { code: str, message: str },
+    /// The stream ended before the API said it was done. [[Client.resume]] can continue a stored
+    /// background interaction.
+    Interrupted,
+    /// The reply was not what the API documents.
+    InvalidResponse { message: str },
+    /// The request cannot be sent as written.
+    InvalidRequest { message: str },
+    /// [[Client.from_env]] found neither `GEMINI_API_KEY` nor `GOOGLE_API_KEY`.
+    MissingApiKey,
+    /// The task was cancelled while [[Client.wait]] slept.
+    Cancelled,
+}
+
+impl std.Show for Error {
+    fn show(x: Self, mut s: str) {
+        match x {
+            .Http(err) => s.push(err.describe())
+            .Api { status, code, message } => s.push("Gemini API error $status ($code): $message")
+            .Stream { code, message } => s.push("Gemini stream error ($code): $message")
+            .Interrupted => s.push("the Gemini stream ended early")
+            .InvalidResponse { message } => s.push("unexpected Gemini response: $message")
+            .InvalidRequest { message } => s.push("invalid Gemini request: $message")
+            .MissingApiKey => s.push("set GEMINI_API_KEY")
+            .Cancelled => s.push("cancelled")
+        }
+    }
+}
+
+/// Whether sending the same request again might work: rate limits, server errors and transport
+/// failures. Creating an interaction is not idempotent, so a retry can run it twice.
+pub fn Error.is_retryable(err: Error) -> bool {
+    match err {
+        .Http(cause) => cause.is_retryable()
+        .Api { status, .. } => status == 408 || status == 429 || status >= 500
+        .Interrupted => true
+        _ => false
+    }
+}
+
+/// One failure as the API reports it.
+@derive(std.Eq, std.Show)
+pub struct ErrorDetail {
+    /// Its machine-readable name, such as `not_found`.
+    pub code: str = "",
+    pub message: str = "",
+}
+
+/// The API names the error in `code`. For some errors, such as a bad API key, it puts a number there
+/// and the name, in capitals, in `status`.
+@derive(std.Json)
+priv struct WireError {
+    code: std.json.Value = std.json.Value.Null,
+    status: str = "",
+    message: str = "",
+}
+
+impl std.Json for ErrorDetail {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        WireError { code: .Str { value: x.code.clone() }, message: x.message.clone() }.to_json(mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { ErrorDetail.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let wire = WireError.from_json_at(bytes, mut at, depth)?
+        let code = if wire.code is .Str { value } { value.clone() } else { std.text.ascii_lower_str(wire.status) }
+        ErrorDetail { code, message: wire.message.clone() }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail missing("ErrorDetail") }
+}
+
+@derive(std.Json)
+priv struct ErrorBody { error: ErrorDetail }
+
+/// The error in `{"error": ..}`, which the API sometimes wraps in a list.
+priv fn read_error(body: [u8]) -> ErrorDetail fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(body)
+    if cursor.kind()? == .Array { cursor = cursor.index(0)? }
+    cursor.decode<ErrorBody>()?.error
+}
+
+/// The error for a non-2xx reply. A proxy can answer with something other than the API's JSON, so
+/// an unreadable body becomes the message.
+priv fn api_error(status: u16, body: [u8]) -> Error {
+    let detail = try { read_error(body)? } catch {
+        std.json.Bad { .. } => ErrorDetail { message: std.text.from_utf8_lossy(body[0..std.num.min<u64>(body.len(), 1024)]) },
+    }
+    .Api { status, code: detail.code.clone(), message: detail.message.clone() }
+}

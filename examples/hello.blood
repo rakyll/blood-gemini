@@ -1,0 +1,16 @@
+/// Asks a question, then a follow-up that relies on the stored conversation.
+namespace examples.hello
+
+pub fn main() fails { interactions.Error, std.sys.IoError } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let client = interactions.Client.from_env()?
+        let first = client.create(interactions.Request.text("Name one moon of Saturn. Just the name."))?
+        std.sys.Stdio.write_out("${first.text()}\n")?
+
+        let second = client.create(interactions.Request {
+            previous_interaction_id: first.id.clone(),
+            ..interactions.Request.text("Who discovered it? One sentence.")
+        })?
+        std.sys.Stdio.write_out("${second.text()}\n")?
+    }
+}

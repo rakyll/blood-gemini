@@ -1,0 +1,196 @@
+namespace interactions
+
+priv const PATH: str = "/v1beta/interactions"
+
+@derive(std.Json, std.JsonSchema, std.Eq, std.Show)
+priv struct Place.Query { city: str }
+
+priv fn collect(sse: str, chunk: u64) -> Interaction needs { http.Client, http.ClientStubCtrl } fails { Error } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.set_chunk_size(chunk)
+    http.ClientStubCtrl.on_post(PATH, 200, sse)
+    let client = Client.new("k")
+    let events = client.stream(Request.text("hi"))?
+    defer Stream.close(move events)
+    let all = Collector.new()
+    while events.next()? is .Some(event) { all.push(event) }
+    all.finish()?
+}
+
+priv fn sent_body() -> str needs { http.ClientStubCtrl } {
+    match http.ClientStubCtrl.requests()[0].body {
+        .Json { data } => data.clone()
+        _ => ""
+    }
+}
+
+test "create sends the key and only the fields that are set" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(PATH, 200, FUNCTION_CALL_REPLY)
+        let request = Request {
+            tools: [Tool.google_search(), .CodeExecution],
+            generation_config: .Some(GenerationConfig { thinking_level: .Some(.Low), tool_choice: .Some(.Never) }),
+            ..Request.text("hi")
+        }
+        let client = Client.new("secret")
+        let _ = client.create(request)?
+        let sent = http.ClientStubCtrl.requests()[0]
+        assert sent.url == "https://generativelanguage.googleapis.com/v1beta/interactions"
+        assert sent.headers.get("x-goog-api-key") == .Some("secret")
+        assert sent_body() == r#"{"model":"gemini-4-neon","input":"hi","tools":[{"type":"google_search"},{"type":"code_execution"}],"generation_config":{"thinking_level":"low","tool_choice":"none"}}"#
+    }
+}
+
+test "a function call is read and answered" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(PATH, 200, FUNCTION_CALL_REPLY)
+        let client = Client.new("k")
+        let reply = client.create(Request.text("hi"))?
+        assert reply.status == .RequiresAction
+        let calls = reply.function_calls()
+        assert calls.len() == 1
+        assert calls[0].name == "get_weather"
+        assert calls[0].decode<Place.Query>()?.city == "Paris"
+        let answer = Step.function_result(calls[0], Place.Query { city: "x" })?
+        assert std.json.encode(answer) == "{\"type\":\"function_result\",\"call_id\":\"${calls[0].id}\",\"name\":\"get_weather\",\"result\":{\"city\":\"x\"}}"
+    }
+}
+
+test "a function result that is a bare number is sent as text" {
+    let call = FunctionCall { id: "1", name: "f" }
+    assert std.json.encode(Step.function_result<u64>(call, 7)?) == r#"{"type":"function_result","call_id":"1","name":"f","result":"7"}"#
+}
+
+test "an interaction that was not stored has no id, and using it is refused before sending" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(PATH, 200, UNSTORED_REPLY)
+        let client = Client.new("k")
+        let reply = client.create(Request.text("hi"))?
+        assert reply.id == ""
+        assert reply.text().starts_with("Hi!")
+        assert (try client.delete(reply.id)) is .Err(.InvalidRequest { .. })
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "a request cannot name both a model and an agent" {
+    provide { http.Client.Stub(.empty()) } {
+        let client = Client.new("k")
+        assert (try client.create(Request { model: "m", agent: "a", ..Request.text("hi") })) is .Err(.InvalidRequest { .. })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a named model or agent replaces the default model" {
+    assert encode_request(Request { model: "m", ..Request.text("hi") })? == r#"{"model":"m","input":"hi"}"#
+    assert encode_request(Request { agent: "a", ..Request.text("hi") })? == r#"{"agent":"a","input":"hi"}"#
+}
+
+test "an API error keeps its status, code and message in both kinds of call" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(PATH, 404, r#"{"error":{"message":"no such model","code":"not_found"}}"#)
+        let want = Error.Api { status: 404, code: "not_found", message: "no such model" }
+        let client = Client.new("k")
+        assert (try client.create(Request.text("hi"))) is .Err(err) && err == want
+        let failed = false
+        try { Stream.close(client.stream(Request.text("hi"))?) } catch { err => failed = err == want }
+        assert failed
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "an error sent as a list with a number for its code reads like any other" {
+    let body = r#"[{"error":{"code":400,"message":"API key not valid","status":"INVALID_ARGUMENT","details":[{}]}}]"#
+    assert api_error(400, std.bytes.of_str(body)) == Error.Api { status: 400, code: "invalid_argument", message: "API key not valid" }
+}
+
+test "an error page that is not JSON becomes the message" {
+    assert api_error(502, std.bytes.of_str("<h1>Bad gateway</h1>")) == Error.Api { status: 502, code: "", message: "<h1>Bad gateway</h1>" }
+}
+
+test "streamed function calls are the same however the bytes are split" {
+    provide { http.Client.Stub(.empty()) } {
+        let whole = collect(FUNCTION_CALL_STREAM, 0)?
+        assert whole.status == .RequiresAction
+        let calls = whole.function_calls()
+        assert calls.len() == 2
+        assert calls[0].decode<Place.Query>()?.city == "Paris"
+        assert calls[1].decode<Place.Query>()?.city == "Rome"
+        for chunk in [1u64, 7, 100] { assert collect(FUNCTION_CALL_STREAM, chunk)? == whole }
+        let crlf = FUNCTION_CALL_STREAM.replace("\n", "\r\n")
+        assert collect(crlf, 3)? == whole
+    }
+}
+
+test "a streamed thought keeps its summary and signature" {
+    provide { http.Client.Stub(.empty()) } {
+        let reply = collect(THINKING_STREAM, 0)?
+        assert reply.steps[0] is .Thought(thought) && thought.signature == "sig" && thought.summary.len() == 1
+        assert reply.text().ends_with("**391**")
+        assert reply.usage is .Some(usage) && usage.total_tokens == 583
+    }
+}
+
+test "streamed server tools keep the id from the start and the fields from the delta" {
+    provide { http.Client.Stub(.empty()) } {
+        let code = collect(CODE_EXECUTION_STREAM, 0)?
+        assert code.steps[1] is .CodeExecutionCall(call) && call.id.starts_with("call_") && call.arguments.code == "print(113)\n"
+        assert code.steps[2] is .CodeExecutionResult(result) && result.call_id.starts_with("call_") && result.result == .Str { value: "113\n" }
+        let search = collect(SEARCH_STREAM, 0)?
+        assert search.steps[0] is .GoogleSearchCall(call) && call.search_type == "web_search" && call.arguments.queries.len() == 2
+        assert search.steps[3] is .ModelOutput(output) && output.content.len() == 1
+        assert search.steps[3] is .ModelOutput(output) && output.content[0] is .Text(t) && t.annotations.len() == 1
+    }
+}
+
+test "a stream that stops early fails" {
+    provide { http.Client.Stub(.empty()) } {
+        let cut = FUNCTION_CALL_STREAM[0..FUNCTION_CALL_STREAM.len() - 30]
+        assert (try collect(cut, 0)) is .Err(.Interrupted)
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "an error event fails the stream" {
+    provide { http.Client.Stub(.empty()) } {
+        let sse = "event: error\ndata: {\"error\":{\"message\":\"overloaded\",\"code\":\"unavailable\"},\"event_type\":\"error\"}\n\n"
+        assert (try collect(sse, 0)) is .Err(.Stream { code, message }) && code == "unavailable" && message == "overloaded"
+    }
+}
+
+test "resume asks for the events after the last one and remembers new ids" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok {
+            status: 200,
+            headers: http.ClientHeaders.new(),
+            body: std.bytes.of_str("data: {\"index\":0,\"event_type\":\"step.stop\",\"event_id\":\"e/2\"}\n\ndata: [DONE]\n\n"),
+        }))
+        let client = Client.new("k")
+        let events = client.resume("v1_a", "e/1")?
+        defer Stream.close(move events)
+        assert events.next()? == .Some(.StepStop { index: 0 })
+        assert events.last_event_id() == "e/2"
+        assert events.next()? == .None
+        assert events.next()? == .None
+        assert http.ClientStubCtrl.requests()[0].url.ends_with("/interactions/v1_a?stream=true&last_event_id=e%2F1")
+    }
+}
+
+test "wait returns once the interaction is no longer in progress" {
+    provide { std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("$PATH/a", 200, r#"{"id":"a","status":"completed"}"#)
+        let client = Client.new("k")
+        assert client.wait("a", std.time.millis(10))?.status == .Completed
+    }
+}
+
+test "from_env takes GEMINI_API_KEY before GOOGLE_API_KEY, and fails without either" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("$PATH/a", 200, "{}")
+        let env = std.sys.EnvMap.from([("GOOGLE_API_KEY", "g"), ("GEMINI_API_KEY", "k")])?
+        let client = provide { std.sys.Env.Fixed(move env) } { Client.from_env()? }
+        let _ = client.get("a")?
+        assert http.ClientStubCtrl.requests()[0].headers.get("x-goog-api-key") == .Some("k")
+    }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { assert (try Client.from_env()) is .Err(.MissingApiKey) }
+}
