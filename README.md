@@ -17,11 +17,12 @@ std.sys.Stdio.write_out("${reply.text()}\n")?
 Run the examples with your key in `GEMINI_API_KEY`:
 
 ```sh
-blood run examples.hello.main       # a question and a follow-up
-blood run examples.stream.main      # text and thoughts as they arrive
-blood run examples.tools.main       # the model calls a Blood function
-blood run examples.structured.main  # the answer as a Blood struct
-blood run examples.tour.main        # every call and feature, one by one
+blood run examples.hello.main      # a question and a follow-up
+blood run examples.stream.main     # text and thoughts as they arrive
+blood run examples.tools.main      # the model calls a Blood function
+blood run examples.structured.main # the answer as a Blood struct
+blood run examples.antigravity.main# an agent works in a sandbox
+blood run examples.tour.main       # every call and feature, one by one
 ```
 
 ## Use it in your project

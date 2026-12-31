@@ -113,12 +113,20 @@ pub fn Interaction.text(x: Interaction) -> str {
 }
 
 /// The function calls to answer. Send one [[Step.function_result]] for each in the next request.
+/// Calls that already have a result, such as an agent's own file tools, are left out.
 pub fn Interaction.function_calls(x: Interaction) -> Vec<FunctionCall> {
     let calls: Vec<FunctionCall> = []
     for step in x.steps {
-        if step is .FunctionCall(call) { calls.push(call.clone()) }
+        if step is .FunctionCall(call) && !has_result(x, call.id) { calls.push(call.clone()) }
     }
     calls
+}
+
+priv fn has_result(x: Interaction, call_id: str) -> bool {
+    for step in x.steps {
+        if step is .FunctionResult(result) && result.call_id == call_id { return true }
+    }
+    false
 }
 
 /// Every part the model output that is not text, such as generated images and audio.

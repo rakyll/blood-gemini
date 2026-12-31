@@ -1,0 +1,47 @@
+/// Gives the Antigravity agent a task. It works in a Linux sandbox that Google hosts, where it can
+/// run code, edit files and browse the web. Agents use far more tokens than a plain question.
+namespace examples.antigravity
+
+fn task(text: str, environment: str, previous: str) -> interactions.Request {
+    interactions.Request {
+        agent: "antigravity-preview-09-2026",
+        agent_config: .Some(.Antigravity(interactions.AntigravityConfig {
+            model: "gemini-4-neon",
+            // The agent stops with the status `Incomplete` when it has used this many.
+            max_total_tokens: "100000",
+        })),
+        // `remote` makes a new sandbox; the id of an earlier one continues in it.
+        environment: .Some(.Str { value: environment.clone() }),
+        previous_interaction_id: previous.clone(),
+        ..interactions.Request.text(text)
+    }
+}
+
+/// Prints the code the agent runs, the file tools it uses and what it says, as it works.
+fn run(client: interactions.Client, request: interactions.Request) -> interactions.Interaction needs { http.Client, std.sys.Stdio } fails { interactions.Error, std.sys.IoError } {
+    let events = client.stream(request)?
+    defer interactions.Stream.close(move events)
+    let all = interactions.Collector.new()
+    while events.next()? is .Some(event) {
+        match event {
+            .StepDelta { delta: .Text(text), .. } => std.sys.Stdio.write_out(text)?
+            .StepStart { step: .CodeExecutionCall(call), .. } => std.sys.Stdio.write_out("[runs] ${call.arguments.code}\n")?
+            .StepStart { step: .FunctionCall(call), .. } => std.sys.Stdio.write_out("[uses] ${call.name}\n")?
+            _ => {}
+        }
+        all.push(event)
+    }
+    let reply = all.finish()?
+    let tokens = if reply.usage is .Some(usage) { usage.total_tokens } else { 0 }
+    std.sys.Stdio.write_out("\n(${reply.status}, $tokens tokens)\n")?
+    reply
+}
+
+pub fn main() fails { interactions.Error, std.sys.IoError } {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let client = interactions.Client.from_env()?
+        let first = run(client, task("Write primes.py, which prints the first 10 primes, and run it.", "remote", ""))?
+        // The sandbox keeps its files, so the next task can build on them.
+        let _ = run(client, task("Change primes.py to print their sum instead, and run it.", first.environment_id, first.id))?
+    }
+}

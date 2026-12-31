@@ -56,6 +56,16 @@ test "a function call is read and answered" {
     }
 }
 
+test "a call that an agent already ran is not one to answer" {
+    let reply = Interaction { steps: [
+        .FunctionCall(FunctionCall { id: "1", name: "write_to_file" }),
+        .FunctionResult(FunctionResult { call_id: "1" }),
+        .FunctionCall(FunctionCall { id: "2", name: "get_weather" }),
+    ] }
+    let calls = reply.function_calls()
+    assert calls.len() == 1 && calls[0].id == "2"
+}
+
 test "a function result that is a bare number is sent as text" {
     let call = FunctionCall { id: "1", name: "f" }
     assert std.json.encode(Step.function_result<u64>(call, 7)?) == r#"{"type":"function_result","call_id":"1","name":"f","result":"7"}"#
